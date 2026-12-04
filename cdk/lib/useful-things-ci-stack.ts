@@ -113,8 +113,12 @@ export class UsefulThingsCiStack extends Stack {
         owner: props.githubOwner,
         repo: props.githubRepo,
         reportBuildStatus: true,
-        webhook: true,
-        webhookFilters: [prFilters, pushMaster, pushCursor],
+        // Without CodeConnections, GitHub webhook create often fails; deploy
+        // the project for manual start-build and enable webhook with CONNECTION_ARN.
+        webhook: !!props.githubConnectionArn,
+        webhookFilters: props.githubConnectionArn
+          ? [prFilters, pushMaster, pushCursor]
+          : undefined,
       }),
       buildSpec: codebuild.BuildSpec.fromSourceFilename('ci/buildspec.yml'),
       environment: {
