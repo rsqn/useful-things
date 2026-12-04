@@ -1,22 +1,34 @@
 package tech.rsqn.useful.things.storage;
 
-import com.amazonaws.ClientConfiguration;
-import com.amazonaws.auth.AWSStaticCredentialsProvider;
-import com.amazonaws.auth.BasicAWSCredentials;
-import com.amazonaws.regions.Regions;
-import com.amazonaws.services.s3.AmazonS3;
-import com.amazonaws.services.s3.AmazonS3ClientBuilder;
-import com.amazonaws.services.s3.iterable.S3Objects;
-import com.amazonaws.services.s3.model.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
+import software.amazon.awssdk.http.apache.ProxyConfiguration;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ObjectCannedACL;
+import software.amazon.awssdk.services.s3.model.S3Object;
+import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 
+import java.net.URI;
 import java.util.UUID;
 
+/**
+ * FileRecordService implementation on S3.
+ * <p>
+ * API break in 1.0.103: uses AWS SDK v2 {@link S3Client}.
+ */
 public class S3FileRecordService implements FileRecordService {
     private Logger LOG = LoggerFactory.getLogger(getClass());
-    
-    private AmazonS3 s3c;
+
+    private S3Client s3c;
     private String defaultPath = null;
     private String bucketName = null;
     private String regionName = null;
@@ -61,8 +73,20 @@ public class S3FileRecordService implements FileRecordService {
         this.accessSecret = secret;
     }
 
-    public AmazonS3 getClient() {
+    public S3Client getClient() {
         return s3c;
+    }
+
+    public void setClient(S3Client s3c) {
+        this.s3c = s3c;
+    }
+
+    public String getDefaultPath() {
+        return defaultPath;
+    }
+
+    public void setDefaultPath(String defaultPath) {
+        this.defaultPath = defaultPath;
     }
 
     @Override
@@ -76,33 +100,35 @@ public class S3FileRecordService implements FileRecordService {
             throw new IllegalArgumentException("Property 'bucketName' must be set for S3FileRecordService");
         }
 
-        ClientConfiguration clientConfig = null;
+        S3ClientBuilder builder = S3Client.builder();
 
         if (System.getProperty("proxyHost") != null) {
-            LOG.info("Will proxy to s3 via " + System.getProperty("proxyHost") + ":" + System.getProperty("proxyPort"));
-            clientConfig = new ClientConfiguration();
-            clientConfig.setProxyHost(System.getProperty("proxyHost"));
-            clientConfig.setProxyPort(Integer.parseInt(System.getProperty("proxyPort")));
-        }
-
-        AmazonS3ClientBuilder builder = AmazonS3ClientBuilder.standard();
-        if (clientConfig != null) {
-            builder = builder.withClientConfiguration(clientConfig);
+            String proxyHost = System.getProperty("proxyHost");
+            String proxyPort = System.getProperty("proxyPort");
+            LOG.info("Will proxy to s3 via " + proxyHost + ":" + proxyPort);
+            builder.httpClient(
+                    ApacheHttpClient.builder()
+                            .proxyConfiguration(ProxyConfiguration.builder()
+                                    .endpoint(URI.create("http://" + proxyHost + ":" + proxyPort))
+                                    .build())
+                            .build());
         }
         if (this.accessSecret != null && this.accessKey != null) {
-            builder = builder.withCredentials(
-                new AWSStaticCredentialsProvider(
-                    new BasicAWSCredentials(this.accessKey, this.accessSecret)));
+            builder.credentialsProvider(
+                    StaticCredentialsProvider.create(
+                            AwsBasicCredentials.create(this.accessKey, this.accessSecret)));
         }
         if (this.regionName != null) {
-            builder = builder.withRegion(Regions.fromName(this.regionName));
+            builder.region(Region.of(this.regionName));
         }
         s3c = builder.build();
     }
 
-    private ObjectMetadata requestMetadata(String bucketName, String uid) {
-        GetObjectMetadataRequest request = new GetObjectMetadataRequest(bucketName, uid);
-        return s3c.getObjectMetadata(request);
+    private HeadObjectResponse requestMetadata(String bucketName, String uid) {
+        return s3c.headObject(HeadObjectRequest.builder()
+                .bucket(bucketName)
+                .key(uid)
+                .build());
     }
 
     private String getFullPath(String path, String uid) {
@@ -147,7 +173,7 @@ public class S3FileRecordService implements FileRecordService {
     }
 
     public FileHandle getByUidAndPath(String path, String uid) {
-        ObjectMetadata meta;
+        HeadObjectResponse meta;
 
         try {
             meta = this.requestMetadata(bucketName, getFullPath(path, uid));
@@ -163,8 +189,10 @@ public class S3FileRecordService implements FileRecordService {
         S3FileHandle handle = new S3FileHandle();
         handle.setObjectMetadata(meta);
         handle.setUid(uid);
-        handle.setName(meta.getUserMetadata().get("name"));
-        handle.setMimeType(meta.getContentType());
+        if (meta.metadata() != null) {
+            handle.setName(meta.metadata().get("name"));
+        }
+        handle.setMimeType(meta.contentType());
         handle.setResourcePath(path);
         handle.setBucketName(bucketName);
         handle.setS3client(s3c);
@@ -175,14 +203,15 @@ public class S3FileRecordService implements FileRecordService {
 
     @Override
     public void getAllByPath(String path, FileIterator fileIterator) {
-        try{
-            for ( S3ObjectSummary summary : S3Objects.withPrefix(s3c, bucketName, path) ) {
-                // S3Objects iterator handles pagination
-                if (summary.getSize() <= 0) {
-                    LOG.info("Skipping empty key {}", summary.getKey());
+        try {
+            ListObjectsV2Iterable pages = s3c.listObjectsV2Paginator(
+                    ListObjectsV2Request.builder().bucket(bucketName).prefix(path).build());
+            for (S3Object summary : pages.contents()) {
+                if (summary.size() == null || summary.size() <= 0) {
+                    LOG.info("Skipping empty key {}", summary.key());
                     continue;
                 }
-                FileHandle fileHandle = getByUid(summary.getKey());
+                FileHandle fileHandle = getByUid(summary.key());
                 if (!fileIterator.onfileHandle(fileHandle)) {
                     return;
                 }
@@ -198,23 +227,26 @@ public class S3FileRecordService implements FileRecordService {
     }
 
     @Override
-    public void copy(String fromUid, String toUid)
-    {
+    public void copy(String fromUid, String toUid) {
         copyTo(fromUid, this, toUid);
     }
 
     @Override
-    public void copyTo(String fromUid, FileRecordService toSrv, String toUid)
-    {
+    public void copyTo(String fromUid, FileRecordService toSrv, String toUid) {
         // The copy operation is performed by the destination [toSrv] service since it is
         // expected to have credentials for the target bucket access
         if (!(toSrv instanceof S3FileRecordService)) {
             throw new IllegalArgumentException("Destination service must be instance of S3FileRecordService");
         }
 
-        S3FileRecordService dst = (S3FileRecordService)toSrv;
-        CopyObjectRequest copyObjRequest = new CopyObjectRequest(bucketName, fromUid, dst.getBucketName(), toUid);
-        copyObjRequest.setCannedAccessControlList(CannedAccessControlList.BucketOwnerFullControl);
+        S3FileRecordService dst = (S3FileRecordService) toSrv;
+        CopyObjectRequest copyObjRequest = CopyObjectRequest.builder()
+                .sourceBucket(bucketName)
+                .sourceKey(fromUid)
+                .destinationBucket(dst.getBucketName())
+                .destinationKey(toUid)
+                .acl(ObjectCannedACL.BUCKET_OWNER_FULL_CONTROL)
+                .build();
         dst.getClient().copyObject(copyObjRequest);
     }
 }

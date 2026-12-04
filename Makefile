@@ -1,41 +1,35 @@
-# Useful-things Maven release Makefile
-# Target 'release': build, release to Maven Central, bump to next SNAPSHOT and commit
+# useful-things — Make drives Maven. SNAPSHOTS publish to private CodeArtifact (not Maven Central).
 
-.PHONY: build ensure-snapshot release release-prepare release-perform release-push help clean compile test package install deploy site dependency-tree bump-patch
+.PHONY: build ensure-snapshot help clean compile test package install deploy site dependency-tree bump-patch publish-snapshot
 
 help:
 	@echo "Targets:"
-	@echo "  make clean            - mvn clean"
-	@echo "  make compile          - mvn compile"
-	@echo "  make test             - mvn test"
-	@echo "  make package          - mvn package"
-	@echo "  make install          - mvn install"
-	@echo "  make deploy           - mvn deploy"
-	@echo "  make site             - mvn site"
-	@echo "  make dependency-tree  - mvn dependency:tree"
-	@echo "  make build            - mvn clean verify"
-	@echo "  make clean-install    - mvn clean install (single reactor)"
-	@echo "  make release-prepare  - Step 1: ensure SNAPSHOT, build, prepare (tag X.Y.Z, bump to X.Y.(Z+1)-SNAPSHOT)"
-	@echo "  make release-perform  - Step 2: deploy tagged release to Maven Central"
-	@echo "  make release-push     - Step 3: push commits and tags to origin"
-	@echo "  make release          - Full release: prepare + perform + push (build, tag, deploy, bump snapshot, push)"
-	@echo "  make bump-patch       - bump to next patch version and ensure -SNAPSHOT"
+	@echo "  make clean              - mvn clean"
+	@echo "  make compile            - mvn compile"
+	@echo "  make test               - mvn test"
+	@echo "  make package            - mvn package"
+	@echo "  make install            - mvn install"
+	@echo "  make deploy             - mvn deploy (CodeArtifact; requires CODEARTIFACT_* env)"
+	@echo "  make site               - mvn site"
+	@echo "  make dependency-tree    - mvn dependency:tree"
+	@echo "  make build              - mvn clean verify"
+	@echo "  make clean-install      - mvn clean install (single reactor)"
+	@echo "  make bump-patch         - bump to next patch -SNAPSHOT"
+	@echo "  make publish-snapshot   - verify + deploy SNAPSHOT to CodeArtifact"
+	@echo "  make -C cdk deploy …    - provision CodeArtifact + CodeBuild (see cdk/README.md)"
+	@echo ""
+	@echo "Do NOT publish to Maven Central. See docs/codeartifact-consumers.md"
 
-# Get current version from POM (requires mvn)
 CURRENT_VERSION := $(shell mvn help:evaluate -Dexpression=project.version -q -DforceStdout 2>/dev/null || echo "unknown")
 
-# Ensure version ends with -SNAPSHOT (required by maven-release-plugin)
-# Commits the change if poms were modified (release:prepare requires clean working tree)
 ensure-snapshot:
 	@if ! echo "$(CURRENT_VERSION)" | grep -q SNAPSHOT; then \
 		echo "Adding -SNAPSHOT to version $(CURRENT_VERSION)..."; \
 		mvn versions:set -DnewVersion=$(CURRENT_VERSION)-SNAPSHOT -DgenerateBackupPoms=false; \
-		git add pom.xml */pom.xml && git commit -m "Prepare for release - set version to $(CURRENT_VERSION)-SNAPSHOT"; \
 	else \
 		echo "Version $(CURRENT_VERSION) is already a SNAPSHOT"; \
 	fi
 
-# Bump to next patch version and ensure -SNAPSHOT
 bump-patch:
 	@echo "Current version: $(CURRENT_VERSION)"
 	@BASE_VERSION=$$(echo "$(CURRENT_VERSION)" | sed 's/-SNAPSHOT//'); \
@@ -63,6 +57,8 @@ install:
 	mvn install
 
 deploy:
+	@test -n "$$CODEARTIFACT_REPO_URL" || (echo "Set CODEARTIFACT_REPO_URL (source ci/codeartifact/login.sh)" >&2; exit 1)
+	@test -n "$$CODEARTIFACT_AUTH_TOKEN" || (echo "Set CODEARTIFACT_AUTH_TOKEN (source ci/codeartifact/login.sh)" >&2; exit 1)
 	mvn deploy
 
 site:
@@ -71,31 +67,15 @@ site:
 dependency-tree:
 	mvn dependency:tree
 
-# Build (clean verify)
 build:
 	mvn clean verify
 
-# Clean install (single reactor)
 clean-install:
 	mvn clean install
 
-# Step 1: Prepare release - ensure SNAPSHOT, build, then prepare
-# release:prepare does: X.Y.Z-SNAPSHOT -> X.Y.Z (commit, tag), then -> X.Y.(Z+1)-SNAPSHOT (commit)
-release-prepare: ensure-snapshot build
-	@echo "Step 1: Preparing release (tag + bump to next SNAPSHOT)..."
-	mvn release:prepare -B
-
-# Step 2: Perform release - deploy the tagged release to Maven Central
-release-perform:
-	@echo "Step 2: Deploying tagged release to Maven Central..."
-	mvn release:perform -B
-
-# Step 3: Push commits and tags to origin (release plugin may push, but we ensure it)
-release-push:
-	@echo "Step 3: Pushing commits and tags to origin..."
-	git push origin HEAD
-	git push origin --tags
-
-# Full release: prepare, perform, push (build, tag, deploy, bump snapshot, commit, push)
-release: release-prepare release-perform release-push
-	@echo "Release complete. Version bumped to next SNAPSHOT. Changes pushed to origin."
+# Local / manual SNAPSHOT publish to CodeArtifact (same path as CodeBuild on master)
+publish-snapshot: ensure-snapshot build
+	@test -n "$$CODEARTIFACT_REPO_URL" || (echo "Set CODEARTIFACT_REPO_URL (source ci/codeartifact/login.sh)" >&2; exit 1)
+	@test -n "$$CODEARTIFACT_AUTH_TOKEN" || (echo "Set CODEARTIFACT_AUTH_TOKEN (source ci/codeartifact/login.sh)" >&2; exit 1)
+	@echo "Publishing $(CURRENT_VERSION) to CodeArtifact — not Maven Central"
+	mvn deploy -DskipTests

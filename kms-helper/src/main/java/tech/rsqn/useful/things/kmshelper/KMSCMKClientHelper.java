@@ -1,23 +1,29 @@
 package tech.rsqn.useful.things.kmshelper;
 
-import com.amazonaws.services.kms.AWSKMS;
-import com.amazonaws.services.kms.model.AliasListEntry;
-import com.amazonaws.services.kms.model.GenerateDataKeyResult;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.AliasListEntry;
+import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
 
 import java.util.List;
 
+/**
+ * CMK helper over AWS KMS.
+ * <p>
+ * API break in 1.0.103: AWS SDK v2 types ({@link KmsClient},
+ * {@link GenerateDataKeyResponse}, {@link AliasListEntry}).
+ */
 public interface KMSCMKClientHelper {
 
     byte[] encrypt(String kmsCMKArnAliasOrId, byte[] plainTextDEK);
 
     byte[] decrypt(byte[] cryptTextDEK);
 
-    GenerateDataKeyResult generateDataKey(String kmsCMKArnAliasOrId);
+    GenerateDataKeyResponse generateDataKey(String kmsCMKArnAliasOrId);
 
     byte[] generateRandom(int noBytes);
 
     List<AliasListEntry> listAliases();
 
-    AWSKMS kmsClient(); // for local and tests
+    KmsClient kmsClient(); // for local and tests
 
 }

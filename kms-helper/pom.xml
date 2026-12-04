@@ -4,12 +4,12 @@
     <parent>
         <groupId>tech.rsqn</groupId>
         <artifactId>useful-things</artifactId>
-        <version>1.0.102-SNAPSHOT</version>
+        <version>1.0.103-SNAPSHOT</version>
     </parent>
 
     <groupId>tech.rsqn.useful-things</groupId>
     <artifactId>kms-helper</artifactId>
-    <version>1.0.102-SNAPSHOT</version>
+    <version>1.0.103-SNAPSHOT</version>
     <packaging>jar</packaging>
 
     <name>kms-helper</name>
@@ -64,9 +64,8 @@
             <scope>test</scope>
         </dependency>
         <dependency>
-            <groupId>com.amazonaws</groupId>
-            <artifactId>aws-java-sdk-kms</artifactId>
-            <scope>compile</scope>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>kms</artifactId>
         </dependency>
         <dependency>
             <groupId>tech.rsqn.useful-things</groupId>

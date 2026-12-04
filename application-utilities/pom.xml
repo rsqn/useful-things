@@ -4,12 +4,12 @@
     <parent>
         <groupId>tech.rsqn</groupId>
         <artifactId>useful-things</artifactId>
-        <version>1.0.102-SNAPSHOT</version>
+        <version>1.0.103-SNAPSHOT</version>
     </parent>
 
     <groupId>tech.rsqn.useful-things</groupId>
     <artifactId>application-utilities</artifactId>
-    <version>1.0.102-SNAPSHOT</version>
+    <version>1.0.103-SNAPSHOT</version>
     <packaging>jar</packaging>
 
     <name>application-utilities</name>
@@ -55,9 +55,12 @@
         </dependency>
 
         <dependency>
-            <groupId>com.amazonaws</groupId>
-            <artifactId>aws-java-sdk</artifactId>
-            <scope>compile</scope>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>ssm</artifactId>
         </dependency>
 
         <!--Compile Dependencies-->

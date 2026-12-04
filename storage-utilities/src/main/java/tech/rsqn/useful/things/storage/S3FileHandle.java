@@ -1,10 +1,19 @@
 package tech.rsqn.useful.things.storage;
 
-import com.amazonaws.services.s3.AmazonS3;
-import com.amazonaws.services.s3.model.*;
-import com.amazonaws.util.IOUtils;
+import org.apache.commons.io.IOUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ObjectCannedACL;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,21 +21,32 @@ import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Map;
 
-//import org.apache.commons.lang3.StringUtils;
-
+/**
+ * File handle backed by S3.
+ * <p>
+ * API break in 1.0.103: uses AWS SDK v2 {@link S3Client} and
+ * {@link HeadObjectResponse} instead of v1 {@code AmazonS3}/{@code ObjectMetadata}.
+ */
 public class S3FileHandle extends FileHandle {
     private transient Logger log = LoggerFactory.getLogger(getClass());
-    
+
     private transient String bucketName;
-    private transient AmazonS3 s3client;
-    private ObjectMetadata objectMetadata;
+    private transient S3Client s3client;
+    private HeadObjectResponse objectMetadata;
     private transient String sseCustomerAlgorithm = null;
-//    private transient SSECustomerKey sseCustomerKey = null;
 
     private static final String APPLICATION_META = "isx-app-meta-";
 
-    public void setS3client(AmazonS3 s3client) {
+    public S3Client getS3client() {
+        return s3client;
+    }
+
+    public void setS3client(S3Client s3client) {
         this.s3client = s3client;
+    }
+
+    public String getBucketName() {
+        return bucketName;
     }
 
     public void setBucketName(String bucketName) {
@@ -37,11 +57,7 @@ public class S3FileHandle extends FileHandle {
         this.sseCustomerAlgorithm = sseCustomerAlgorithm;
     }
 
-//    protected void setSseCustomerKey(SSECustomerKey sseCustomerKey) {
-//        this.sseCustomerKey = sseCustomerKey;
-//    }
-
-    protected void setObjectMetadata(ObjectMetadata objectMetadata) {
+    protected void setObjectMetadata(HeadObjectResponse objectMetadata) {
         this.objectMetadata = objectMetadata;
     }
 
@@ -57,7 +73,7 @@ public class S3FileHandle extends FileHandle {
     @Override
     public String getMimeType() {
         if (super.getMimeType() == null && objectMetadata != null) {
-            super.setMimeType(objectMetadata.getContentType());
+            super.setMimeType(objectMetadata.contentType());
         }
         return super.getMimeType();
     }
@@ -67,64 +83,71 @@ public class S3FileHandle extends FileHandle {
         if (super.getLength() > 0) {
             return super.getLength();
         }
-        if (objectMetadata != null) {
-            super.setLength(objectMetadata.getContentLength());
-            return objectMetadata.getContentLength();
+        if (objectMetadata != null && objectMetadata.contentLength() != null) {
+            super.setLength(objectMetadata.contentLength());
+            return objectMetadata.contentLength();
         }
         return 0;
     }
 
     @Override
     public void delete() {
-        DeleteObjectRequest request = new DeleteObjectRequest(bucketName, getUid());
+        DeleteObjectRequest request = DeleteObjectRequest.builder()
+                .bucket(bucketName)
+                .key(getUid())
+                .build();
         s3client.deleteObject(request);
     }
 
-    private ObjectMetadata requestMetadata(String bucketName, String uid) {
-        GetObjectMetadataRequest request = new GetObjectMetadataRequest(bucketName, uid);
-//        if (sseCustomerKey != null) {
-//            request.withSSECustomerKey(sseCustomerKey);
-//        }
-        return s3client.getObjectMetadata(request);
+    private HeadObjectResponse requestMetadata(String bucketName, String uid) {
+        return s3client.headObject(HeadObjectRequest.builder()
+                .bucket(bucketName)
+                .key(uid)
+                .build());
     }
 
     @Override
     public long streamIn(InputStream is) {
-        ObjectMetadata metadata = new ObjectMetadata();
+        Map<String, String> userMetadata = new HashMap<>();
+        userMetadata.put("name", getName());
+        userMetadata.put("mimeType", getMimeType());
 
-        metadata.addUserMetadata("name", getName());
-        metadata.addUserMetadata("mimeType", getMimeType());
-        metadata.setContentType(getMimeType());
-        if (getLength() > 0) {
-            metadata.setContentLength(getLength());
-        }
+        PutObjectRequest.Builder requestBuilder = PutObjectRequest.builder()
+                .bucket(bucketName)
+                .key(getFullPath())
+                .contentType(getMimeType())
+                .metadata(userMetadata)
+                .acl(ObjectCannedACL.BUCKET_OWNER_FULL_CONTROL);
 
         if (sseCustomerAlgorithm != null) {
-//            metadata.setSSECustomerAlgorithm(sseCustomerAlgorithm);
+            // retained for API compatibility; SSE-C wiring deferred
         }
 
-        PutObjectRequest request = new PutObjectRequest(bucketName, getFullPath(), is, metadata);
-        request.setCannedAcl(CannedAccessControlList.BucketOwnerFullControl);
+        RequestBody body;
+        if (getLength() > 0) {
+            body = RequestBody.fromInputStream(is, getLength());
+        } else {
+            try {
+                body = RequestBody.fromBytes(IOUtils.toByteArray(is));
+            } catch (IOException e) {
+                throw new RuntimeException("Exception reading stream for S3 put " + e.getMessage(), e);
+            }
+        }
 
-//        if (sseCustomerKey != null) {
-//            request.withSSECustomerKey(sseCustomerKey);
-//        }
+        PutObjectResponse result = s3client.putObject(requestBuilder.build(), body);
+        log.debug("putObject result " + result);
 
-        PutObjectResult result = s3client.putObject(request);
-        log.debug("puObject result " + result);
-
-        ObjectMetadata metaLoaded = this.requestMetadata(bucketName, getFullPath());
-
+        HeadObjectResponse metaLoaded = this.requestMetadata(bucketName, getFullPath());
         this.objectMetadata = metaLoaded;
 
-        return metaLoaded.getContentLength();
+        return metaLoaded.contentLength() != null ? metaLoaded.contentLength() : 0;
     }
 
     @Override
     public InputStream asInputStream() {
-        GetObjectRequest request = new GetObjectRequest(bucketName, getFullPath());
-        S3Object obj = s3client.getObject(request);
-        return obj.getObjectContent();
+        ResponseInputStream<GetObjectResponse> obj = s3client.getObject(
+                GetObjectRequest.builder().bucket(bucketName).key(getFullPath()).build());
+        return obj;
     }
 
     @Override
@@ -137,61 +160,25 @@ public class S3FileHandle extends FileHandle {
         }
     }
 
-    public Map<String, String> getUserDefinedMeta(){
+    public Map<String, String> getUserDefinedMeta() {
         Map<String, String> meta = new HashMap<>();
-        if(objectMetadata != null && objectMetadata.getUserMetadata() != null){
-            // user defined meta - prepend tag so it does not get overridden by S3 defined meta
-            for(String key : objectMetadata.getUserMetadata().keySet()){
-                meta.put(APPLICATION_META + key, objectMetadata.getUserMetadata().get(key));
+        if (objectMetadata != null && objectMetadata.metadata() != null) {
+            for (String key : objectMetadata.metadata().keySet()) {
+                meta.put(APPLICATION_META + key, objectMetadata.metadata().get(key));
             }
         }
         return meta;
     }
 
-    public Map<String,String> getS3Meta() {
+    public Map<String, String> getS3Meta() {
         Map<String, String> meta = new HashMap<>();
-        if(objectMetadata != null){
-            /*
-            meta.put(FileConstants.CONTENT_LENGTH, "" + objectMetadata.getContentLength());
-            if(StringUtils.isNotEmpty(objectMetadata.getCacheControl())){
-                meta.put(FileConstants.CACHE_CONTROL, objectMetadata.getCacheControl());
-            }
-            if(StringUtils.isNotEmpty(objectMetadata.getContentDisposition())){
-                meta.put(FileConstants.CONTENT_DISPOSITION, objectMetadata.getContentDisposition());
-            }
-            if(StringUtils.isNotEmpty(objectMetadata.getContentEncoding())){
-                meta.put(FileConstants.CONTENT_ENCODING, objectMetadata.getContentEncoding());
-            }
-            if(StringUtils.isNotEmpty(objectMetadata.getContentMD5())){
-                meta.put(FileConstants.CONTENT_MD5, objectMetadata.getContentMD5());
-            }
-            if(StringUtils.isNotEmpty(objectMetadata.getContentType())){
-                meta.put(FileConstants.CONTENT_TYPE, objectMetadata.getContentType());
-            }
-            if(StringUtils.isNotEmpty(objectMetadata.getETag())){
-                meta.put(FileConstants.ETAG, objectMetadata.getETag());
-            }
-            if(objectMetadata.getExpirationTime() != null){
-                meta.put(FileConstants.EXPIRES, DateUtil.getISO861DateFormat().format(objectMetadata.getExpirationTime()));
-            }
-            if(objectMetadata.getLastModified() != null){
-                meta.put(FileConstants.LAST_MODIFIED, DateUtil.getISO861DateFormat().format(objectMetadata.getLastModified()));
-            }
-            if(StringUtils.isNotEmpty(objectMetadata.getVersionId())){
-                meta.put(FileConstants.VERSION_ID, objectMetadata.getVersionId());
-            }
-            */
-        }
         return meta;
     }
 
     @Override
     public Map<String, String> getMeta() {
-        // s3 meta
         Map<String, String> meta = new HashMap<>();
-        // user defined meta
         meta.putAll(getUserDefinedMeta());
-        // s3 defined meta
         meta.putAll(getS3Meta());
         return meta;
     }

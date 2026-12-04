@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Ident / Accounts (and other Totem Java apps) — point Maven at Totem CodeArtifact.
+
+  1. Fetch a token (valid ~12h):
+       export CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+         --domain totem --domain-owner <ACCOUNT_ID> --region us-east-1 \
+         --query authorizationToken --output text)
+
+  2. Resolve the Maven endpoint (once):
+       export CODEARTIFACT_REPO_URL=$(aws codeartifact get-repository-endpoint \
+         --domain totem --domain-owner <ACCOUNT_ID> --repository java \
+         --format maven --region us-east-1 --query repositoryEndpoint --output text)
+
+  3. Copy this file to ~/.m2/settings.xml (or use -s), substituting:
+       __ACCOUNT_ID__ / __CODEARTIFACT_AUTH_TOKEN__ / __CODEARTIFACT_REPO_URL__
+
+  Or use the helper script: ci/codeartifact/login.sh
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <servers>
+    <server>
+      <id>codeartifact</id>
+      <username>aws</username>
+      <password>${env.CODEARTIFACT_AUTH_TOKEN}</password>
+    </server>
+  </servers>
+  <profiles>
+    <profile>
+      <id>totem-codeartifact</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
+      <repositories>
+        <repository>
+          <id>codeartifact</id>
+          <url>${env.CODEARTIFACT_REPO_URL}</url>
+          <releases><enabled>true</enabled></releases>
+          <snapshots><enabled>true</enabled></snapshots>
+        </repository>
+      </repositories>
+      <pluginRepositories>
+        <pluginRepository>
+          <id>codeartifact</id>
+          <url>${env.CODEARTIFACT_REPO_URL}</url>
+        </pluginRepository>
+      </pluginRepositories>
+    </profile>
+  </profiles>
+</settings>
