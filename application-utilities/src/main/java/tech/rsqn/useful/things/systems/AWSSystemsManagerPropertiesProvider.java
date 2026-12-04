@@ -1,14 +1,14 @@
 package tech.rsqn.useful.things.systems;
 
-import com.amazonaws.services.simplesystemsmanagement.AWSSimpleSystemsManagementClient;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParametersRequest;
-import com.amazonaws.services.simplesystemsmanagement.model.GetParametersResult;
-import com.amazonaws.services.simplesystemsmanagement.model.Parameter;
-import com.amazonaws.util.StringUtils;
 import com.google.common.collect.Iterables;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.GetParametersRequest;
+import software.amazon.awssdk.services.ssm.model.GetParametersResponse;
+import software.amazon.awssdk.services.ssm.model.Parameter;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -16,10 +16,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+/**
+ * Resolves configuration from AWS Systems Manager Parameter Store.
+ * <p>
+ * API break in 1.0.103: {@link SsmClient} (SDK v2) replaces
+ * {@code AWSSimpleSystemsManagementClient}.
+ */
 public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
     private Logger log = LoggerFactory.getLogger(AWSSystemsManagerPropertiesProvider.class);
 
-    private AWSSimpleSystemsManagementClient ssmClient;
+    private SsmClient ssmClient;
 
     private String parameterPrefix;
 
@@ -48,12 +54,18 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
         this.parameterPrefix = parameterPrefix;
     }
 
-    
-    public void setSsmClient(AWSSimpleSystemsManagementClient ssmClient) {
+    public SsmClient getSsmClient() {
+        return ssmClient;
+    }
+
+    public void setSsmClient(SsmClient ssmClient) {
         this.ssmClient = ssmClient;
     }
 
-    
+    public List<String> getNames() {
+        return names;
+    }
+
     public void setNames(List<String> names) {
         this.names = names;
     }
@@ -64,7 +76,7 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
 
         for (String name : names) {
             allNames.add(name);
-            if (!StringUtils.isNullOrEmpty(parameterPrefix)) {
+            if (StringUtils.isNotEmpty(parameterPrefix)) {
                 name = parameterPrefix + name;
                 allNames.add(name);
             }
@@ -73,8 +85,6 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
         Iterable<List<String>> partitions = Iterables.partition(allNames, 10);
 
         for (List<String> partition : partitions) {
-            GetParametersRequest request = new GetParametersRequest();
-
             List<String> filtered = partition.stream()
                     .filter(k -> {
                         if (k.startsWith("aws.")) {
@@ -84,16 +94,18 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
                         return true;
                     }).collect(Collectors.toList());
 
-            request.setNames(filtered);
-            request.setWithDecryption(true);
+            GetParametersRequest request = GetParametersRequest.builder()
+                    .names(filtered)
+                    .withDecryption(true)
+                    .build();
 
-            GetParametersResult result = ssmClient.getParameters(request);
+            GetParametersResponse result = ssmClient.getParameters(request);
 
-            for (Parameter parameter : result.getParameters()) {
-                String n = parameter.getName();
-                String v = parameter.getValue();
+            for (Parameter parameter : result.parameters()) {
+                String n = parameter.name();
+                String v = parameter.value();
 
-                if (!StringUtils.isNullOrEmpty(parameterPrefix)) {
+                if (StringUtils.isNotEmpty(parameterPrefix)) {
                     if (n.startsWith(parameterPrefix)) {
                         log.info("removing environment prefix " + parameterPrefix + " from parameter name " + n);
                         n = n.substring(parameterPrefix.length());
@@ -118,19 +130,25 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
 
         if (key.startsWith("aws.")) {
             log.warn("Will not try to resolve unprefixed key (" + key + ") - AWS does not allow this");
-            if (org.apache.commons.lang3.StringUtils.isNotEmpty(parameterPrefix)) {
-                request = new GetParametersRequest().withNames(parameterPrefix + key).withWithDecryption(true);
+            if (StringUtils.isNotEmpty(parameterPrefix)) {
+                request = GetParametersRequest.builder()
+                        .names(parameterPrefix + key)
+                        .withDecryption(true)
+                        .build();
             } else {
                 return null;
             }
         } else {
-            request = new GetParametersRequest().withNames(parameterPrefix + key, key).withWithDecryption(true);
+            request = GetParametersRequest.builder()
+                    .names(parameterPrefix + key, key)
+                    .withDecryption(true)
+                    .build();
         }
 
-        GetParametersResult result = ssmClient.getParameters(request);
+        GetParametersResponse result = ssmClient.getParameters(request);
 
-        for (Parameter parameter : result.getParameters()) {
-            return parameter.getValue();
+        for (Parameter parameter : result.parameters()) {
+            return parameter.value();
         }
         return null;
     }
@@ -146,18 +164,18 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
             resolvedProperties.add(key);
         }
 
-        if (org.apache.commons.lang3.StringUtils.isEmpty(v)) {
+        if (StringUtils.isEmpty(v)) {
             v = defaultProperties.get(key);
-            if (org.apache.commons.lang3.StringUtils.isEmpty(v)) {
+            if (StringUtils.isEmpty(v)) {
                 log.info("Parameter resolving (" + key + ") - no value or default present ");
             } else {
                 log.info("Parameter (" + key + ") - default used ");
             }
         } else {
-            log.info("Parameter resolved (" + key + ") present ? " + org.apache.commons.lang3.StringUtils.isNotEmpty(v));
+            log.info("Parameter resolved (" + key + ") present ? " + StringUtils.isNotEmpty(v));
         }
 
-        if (org.apache.commons.lang3.StringUtils.isNotEmpty(v) && v.startsWith("${")) {
+        if (StringUtils.isNotEmpty(v) && v.startsWith("${")) {
             log.info("Parameter null for (" + key + ") as it appears to be an unresolved placeholder");
             v = null;
         } else {
@@ -171,12 +189,12 @@ public class AWSSystemsManagerPropertiesProvider implements InitializingBean {
     public String resolve(String key, String _default) {
         String v = allProperties.get(key);
 
-        if (org.apache.commons.lang3.StringUtils.isEmpty(v)) {
+        if (StringUtils.isEmpty(v)) {
             v = _default;
             log.info("Resolving parameter (" + key + ") - default used ");
 
         } else {
-            log.info("Resolving parameter (" + key + ") present ? " + org.apache.commons.lang3.StringUtils.isNotEmpty(v));
+            log.info("Resolving parameter (" + key + ") present ? " + StringUtils.isNotEmpty(v));
         }
 
         return v;

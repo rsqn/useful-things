@@ -1,10 +1,6 @@
 package tech.rsqn.useful.things.encryption;
 
 
-import com.amazonaws.services.s3.AmazonS3;
-import com.amazonaws.services.s3.model.S3Object;
-import com.amazonaws.services.s3.model.S3ObjectInputStream;
-import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -17,6 +13,10 @@ import org.bouncycastle.openssl.jcajce.JcePEMDecryptorProviderBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 
 import javax.crypto.Cipher;
 import java.io.*;
@@ -32,7 +32,7 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
     private String publicKeyFile;
     private String algorithm = "RSA/NONE/OAEPPadding";
     private String provider = "BC";
-    private AmazonS3 s3Client;
+    private S3Client s3Client;
     private KeyFactory factory;
     private String keyDir;
     private File _keyDir;
@@ -59,7 +59,11 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
         this.keyDir = keyDir;
     }
 
-    public void setS3Client(AmazonS3 s3Client) {
+    public S3Client getS3Client() {
+        return s3Client;
+    }
+
+    public void setS3Client(S3Client s3Client) {
         this.s3Client = s3Client;
     }
 
@@ -138,7 +142,7 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
     public String encode(String plainText) {
         try {
             byte[] encData = encrypt(plainText.getBytes(charSet));
-            return new String(Base64.encodeBase64(encData), charSet);
+            return java.util.Base64.getEncoder().encodeToString(encData);
         } catch (Exception e) {
             throw new RuntimeException("Encryption exception " + e, e);
         }
@@ -147,7 +151,7 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
     @Override
     public String decode(String encodedText) {
         try {
-            byte[] fromHex = Base64.decodeBase64(encodedText);
+            byte[] fromHex = java.util.Base64.getDecoder().decode(encodedText);
             byte[] decData = decrypt(fromHex);
             return new String(decData, charSet);
         } catch (Exception e) {
@@ -174,7 +178,8 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
             String fileName = bucketAndKey[2];
 
             log.info("KeyTool - fetching " + s);
-            S3Object obj = s3Client.getObject(bucket, key);
+            ResponseInputStream<GetObjectResponse> is = s3Client.getObject(
+                    GetObjectRequest.builder().bucket(bucket).key(key).build());
             log.info("KeyTool - fetched " + s);
 
             quickState.put(s, "fetched");
@@ -184,9 +189,6 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
             log.info("KeyTool - output file " + f.getAbsolutePath());
 
             try {
-
-                S3ObjectInputStream is = obj.getObjectContent();
-
                 log.info("KeyTool - fetching " + s);
 
                 os = new FileOutputStream(f);
@@ -199,6 +201,7 @@ public class RSAEncryptionTool implements EncryptionTool, InitializingBean {
                 log.info("KeyTool - failed to write to " + f.getAbsolutePath());
                 throw new RuntimeException(ex);
             } finally {
+                IOUtils.closeQuietly(is);
                 if (os != null) {
                     IOUtils.closeQuietly(os);
                 }

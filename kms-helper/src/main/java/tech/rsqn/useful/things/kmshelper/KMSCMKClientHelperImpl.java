@@ -1,98 +1,113 @@
 package tech.rsqn.useful.things.kmshelper;
 
-import com.amazonaws.auth.DefaultAWSCredentialsProviderChain;
-import com.amazonaws.services.kms.AWSKMS;
-import com.amazonaws.services.kms.AWSKMSClientBuilder;
-import com.amazonaws.services.kms.model.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.AliasListEntry;
+import software.amazon.awssdk.services.kms.model.DataKeySpec;
+import software.amazon.awssdk.services.kms.model.DecryptRequest;
+import software.amazon.awssdk.services.kms.model.DecryptResponse;
+import software.amazon.awssdk.services.kms.model.EncryptRequest;
+import software.amazon.awssdk.services.kms.model.EncryptResponse;
+import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
+import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
+import software.amazon.awssdk.services.kms.model.GenerateRandomRequest;
+import software.amazon.awssdk.services.kms.model.KeyListEntry;
 
-import java.nio.ByteBuffer;
 import java.util.List;
 
 public class KMSCMKClientHelperImpl implements KMSCMKClientHelper {
 
     public static final String ALIAS = "alias/";
     public static final String ARN = "arn:";
-    public static final String AES_256 = "AES_256";
     private static Logger LOG = LoggerFactory.getLogger(KMSCMKClientHelperImpl.class);
 
-    protected AWSKMS kmsClient;
+    protected KmsClient kmsClient;
 
     @Override
     public byte[] encrypt(String kmsCMKArnAliasOrId, byte[] plainText) {
 
-        ByteBuffer wrappedPlainText = ByteBuffer.wrap(plainText);
+        EncryptRequest request = EncryptRequest.builder()
+                .keyId(retrieveKeyArnFromArnOrAlias(kmsCMKArnAliasOrId))
+                .plaintext(SdkBytes.fromByteArray(plainText))
+                .build();
+        EncryptResponse result = kmsClient().encrypt(request);
 
-        EncryptRequest request = new EncryptRequest().withKeyId(retrieveKeyArnFromArnOrAlias(kmsCMKArnAliasOrId)).withPlaintext(wrappedPlainText);
-        EncryptResult result = kmsClient().encrypt(request);
-
-        return result.getCiphertextBlob().array();
+        return result.ciphertextBlob().asByteArray();
     }
 
     @Override
     public byte[] decrypt(byte[] cryptText) {
-        ByteBuffer wrappedCryptText = ByteBuffer.wrap(cryptText);
-
-        DecryptRequest request = new DecryptRequest().withCiphertextBlob(wrappedCryptText);
-        DecryptResult result = kmsClient().decrypt(request);
-        return result.getPlaintext().array();
+        DecryptRequest request = DecryptRequest.builder()
+                .ciphertextBlob(SdkBytes.fromByteArray(cryptText))
+                .build();
+        DecryptResponse result = kmsClient().decrypt(request);
+        return result.plaintext().asByteArray();
     }
 
 
     @Override
-    public GenerateDataKeyResult generateDataKey(String kmsCMKArnAliasOrId) {
-        GenerateDataKeyRequest request = new GenerateDataKeyRequest()
-            .withKeyId(retrieveKeyArnFromArnOrAlias(kmsCMKArnAliasOrId))//Specifies the type of data key to return.
-            .withKeySpec(AES_256);
+    public GenerateDataKeyResponse generateDataKey(String kmsCMKArnAliasOrId) {
+        GenerateDataKeyRequest request = GenerateDataKeyRequest.builder()
+                .keyId(retrieveKeyArnFromArnOrAlias(kmsCMKArnAliasOrId))
+                .keySpec(DataKeySpec.AES_256)
+                .build();
         return kmsClient().generateDataKey(request);
     }
 
     @Override
     public List<AliasListEntry> listAliases() {
-        return kmsClient().listAliases().getAliases();
+        return kmsClient().listAliases().aliases();
     }
 
     public String retrieveKeyArnFromArnOrAlias(String keyArnOrAlias) {
         String keyId = "";
         if (keyArnOrAlias.startsWith(ARN)) {
             keyId = keyArnOrAlias;
-            LOG.info("Using key ARN:"+keyId);
+            LOG.info("Using key ARN:" + keyId);
         } else if (!keyArnOrAlias.startsWith(ALIAS)) {
             for (AliasListEntry aliasEntry : listAliases()) {
-                if (aliasEntry.getAliasName().equals(keyArnOrAlias)) {
-                    keyId = aliasEntry.getTargetKeyId();
+                if (aliasEntry.aliasName().equals(keyArnOrAlias)) {
+                    keyId = aliasEntry.targetKeyId();
                     break;
                 }
             }
             if (keyId.isEmpty()) {
                 LOG.warn("keyId is empty for keyAlias:" + keyArnOrAlias);
             } else {
-                LOG.info("Using keyid:"+keyId+" for key alias:"+keyArnOrAlias);
+                LOG.info("Using keyid:" + keyId + " for key alias:" + keyArnOrAlias);
             }
         }
         keyId = keyArnOrAlias;
-        LOG.info("Using keyid:"+keyId);
+        LOG.info("Using keyid:" + keyId);
         return keyId;
     }
 
     public byte[] generateRandom(int noBytes) {
-        GenerateRandomRequest request = new GenerateRandomRequest().withNumberOfBytes(noBytes);
-        return kmsClient().generateRandom(request).getPlaintext().array();
+        GenerateRandomRequest request = GenerateRandomRequest.builder()
+                .numberOfBytes(noBytes)
+                .build();
+        return kmsClient().generateRandom(request).plaintext().asByteArray();
     }
 
 
     public KMSCMKClientHelperImpl() {
     }
 
+    public void setKmsClient(KmsClient kmsClient) {
+        this.kmsClient = kmsClient;
+    }
 
-    public AWSKMS kmsClient() {
+
+    public KmsClient kmsClient() {
         if (kmsClient == null) {
-            kmsClient =
-                AWSKMSClientBuilder.standard().withCredentials(DefaultAWSCredentialsProviderChain.getInstance())
+            kmsClient = KmsClient.builder()
+                    .credentialsProvider(DefaultCredentialsProvider.create())
                     .build();
             LOG.info("kmsClient initialised:");
-            for (KeyListEntry key : kmsClient.listKeys().getKeys()) {
+            for (KeyListEntry key : kmsClient.listKeys().keys()) {
                 LOG.debug("kmsClient key: {}", key.toString());
             }
         }
