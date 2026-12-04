@@ -23,3 +23,9 @@ release.properties.forge
 
 .forge
 .gemini
+
+# CDK / Node
+cdk/node_modules/
+cdk/cdk.out/
+cdk/dist/
+**/node_modules/
