@@ -13,6 +13,11 @@ import java.util.function.Function;
 /**
  * Default {@link AuthzContextFactory}. Optional grant resolver supplies target grants
  * for {@link #resolveOnBehalfOf}; otherwise an empty grant set is used after policy check.
+ *
+ * <p>Default resolver returns empty grants — callers that need delegate permissions must
+ * configure a real resolver (or pass grants on a pre-built child). Empty grants plus the
+ * default {@link ParentPermissionLookup#EFFECTIVE_ONLY} check means the delegate does
+ * <em>not</em> silently inherit parent privileges.
  */
 public final class DefaultAuthzContextFactory implements AuthzContextFactory {
 
@@ -41,6 +46,28 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
             Collection<Grant> grants = copy.get(identity.getUid());
             return grants == null ? Collections.emptyList() : grants;
         });
+    }
+
+    /**
+     * Shared act-on-behalf gate used by both Identity and AuthzContext overloads.
+     * Parent must hold {@code act-on-behalf/<uid>} or {@code act-on-behalf/*}
+     * (parent-chain walk allowed explicitly for this policy check).
+     */
+    public static void requireActOnBehalfPermission(AuthzContext parent, Identity target) {
+        Objects.requireNonNull(parent, "parent");
+        Objects.requireNonNull(target, "target");
+        if (target.getUid() == null || target.getUid().isBlank()) {
+            throw new AuthzException("actOnBehalfOf target Identity.uid is required");
+        }
+        String exact = ACT_ON_BEHALF_SCOPE + "/" + target.getUid();
+        String wildcard = ACT_ON_BEHALF_SCOPE + "/*";
+        // Policy itself may consult the parent chain so nested actors can still escalate
+        // when only the root holds act-on-behalf/*.
+        if (!parent.hasPermission(exact, ParentPermissionLookup.EFFECTIVE_THEN_PARENT)
+                && !parent.hasPermission(wildcard, ParentPermissionLookup.EFFECTIVE_THEN_PARENT)) {
+            throw new AuthzException(
+                    "current context lacks act-on-behalf permission for uid=" + target.getUid());
+        }
     }
 
     @Override
@@ -83,18 +110,7 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
 
     @Override
     public AuthzContext resolveOnBehalfOf(AuthzContext parent, Identity target) {
-        Objects.requireNonNull(parent, "parent");
-        Objects.requireNonNull(target, "target");
-        if (target.getUid() == null || target.getUid().isBlank()) {
-            throw new AuthzException("actOnBehalfOf target Identity.uid is required");
-        }
-        String exact = ACT_ON_BEHALF_SCOPE + "/" + target.getUid();
-        String wildcard = ACT_ON_BEHALF_SCOPE + "/*";
-        if (!parent.hasPermission(exact, ParentPermissionLookup.EFFECTIVE_THEN_PARENT)
-                && !parent.hasPermission(wildcard, ParentPermissionLookup.EFFECTIVE_THEN_PARENT)) {
-            throw new AuthzException(
-                    "current context lacks act-on-behalf permission for uid=" + target.getUid());
-        }
+        requireActOnBehalfPermission(parent, target);
         Collection<Grant> grants = grantResolver.apply(target);
         return onBehalfOf(parent, target, grants);
     }

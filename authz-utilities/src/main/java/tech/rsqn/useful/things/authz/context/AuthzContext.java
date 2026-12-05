@@ -54,6 +54,10 @@ public interface AuthzContext {
      * Primary act-on-behalf-of entry: bind a child AuthzContext whose parent is the
      * current {@link #obtain()} context for the duration of {@code action}, then restore.
      * Chain depth may be N (child of child of …).
+     *
+     * <p>Enforces the same act-on-behalf policy as the Identity overload: the current
+     * (parent) context must hold {@code act-on-behalf/<uid>} or {@code act-on-behalf/*}
+     * for the child’s Identity. Constructing a child context alone is not sufficient.
      */
     static void actOnBehalfOf(AuthzContext onBehalfOf, Runnable action) {
         AuthzContextHolder.actOnBehalfOf(onBehalfOf, action);
@@ -66,8 +70,8 @@ public interface AuthzContext {
 
     /**
      * Convenience: resolve / load a context for {@code target} Identity, then
-     * {@link #actOnBehalfOf(AuthzContext, Runnable)}. Factory/policy enforces
-     * that the current (parent) context is allowed to act on behalf of {@code target}.
+     * act on behalf of that child. Factory/policy enforces that the current (parent)
+     * context holds {@code act-on-behalf/<uid>} or {@code act-on-behalf/*}.
      */
     static void actOnBehalfOf(Identity target, Runnable action) {
         AuthzContextHolder.actOnBehalfOf(target, action);
@@ -130,13 +134,19 @@ public interface AuthzContext {
 
     /**
      * Primary check API. {@code permission} is typically {@code "scope/id"}
-     * (e.g. {@code "accounts/1234"}). Default parent-chain behaviour:
-     * {@link ParentPermissionLookup#EFFECTIVE_THEN_PARENT}.
+     * (e.g. {@code "accounts/1234"}).
+     *
+     * <p>Default parent-chain behaviour is {@link ParentPermissionLookup#EFFECTIVE_ONLY}
+     * so delegate / act-on-behalf actions do not silently inherit parent privileges.
+     * Pass {@link ParentPermissionLookup#EFFECTIVE_THEN_PARENT} (or {@code PARENT_ONLY})
+     * explicitly when parent lookup is intentional.
      */
     boolean hasPermission(String permission);
 
     /**
      * Same as {@link #hasPermission(String)} with explicit parent-chain policy.
+     * Use this when the safe {@link ParentPermissionLookup#EFFECTIVE_ONLY} default is wrong
+     * for the call site.
      */
     boolean hasPermission(String permission, ParentPermissionLookup parentLookup);
 

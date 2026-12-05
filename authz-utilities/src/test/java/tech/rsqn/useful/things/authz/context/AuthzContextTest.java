@@ -6,7 +6,10 @@ import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 import tech.rsqn.useful.things.authz.models.Identity;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -105,7 +108,8 @@ public class AuthzContextTest {
                 root, identity("child"), List.of(SimpleGrant.permission("orders/1")));
 
         Assert.assertTrue(child.hasPermission("orders/1"));
-        Assert.assertTrue(child.hasPermission("accounts/99")); // parent wildcard via default
+        // Safe default: EFFECTIVE_ONLY — parent privileges do not leak into delegate checks.
+        Assert.assertFalse(child.hasPermission("accounts/99"));
         Assert.assertTrue(child.hasPermission(
                 "accounts/99", ParentPermissionLookup.EFFECTIVE_THEN_PARENT));
         Assert.assertFalse(child.hasPermission(
@@ -116,6 +120,22 @@ public class AuthzContextTest {
                 "orders/1", ParentPermissionLookup.PARENT_ONLY));
         Assert.assertFalse(child.getGrants().stream()
                 .anyMatch(g -> g.getName().startsWith("accounts")));
+    }
+
+    @Test
+    public void defaultHasPermissionDoesNotInheritParentPrivileges() {
+        AuthzContext root = authenticated(
+                "root",
+                SimpleGrant.permission("act-on-behalf/*"),
+                SimpleGrant.permission("accounts/*"));
+        AuthzContext.bind(root);
+
+        AuthzContext.actOnBehalfOf(identity("bob"), () -> {
+            AuthzContext cur = AuthzContext.obtain();
+            Assert.assertFalse(cur.hasPermission("accounts/1"));
+            Assert.assertTrue(cur.hasPermission(
+                    "accounts/1", ParentPermissionLookup.EFFECTIVE_THEN_PARENT));
+        });
     }
 
     @Test
@@ -146,7 +166,9 @@ public class AuthzContextTest {
                 Assert.assertEquals(
                         AuthzContext.obtain().getRootContext().getIdentity().get().getUid(),
                         "root");
-                Assert.assertTrue(AuthzContext.obtain().hasPermission("audit/read"));
+                Assert.assertFalse(AuthzContext.obtain().hasPermission("audit/read"));
+                Assert.assertTrue(AuthzContext.obtain().hasPermission(
+                        "audit/read", ParentPermissionLookup.EFFECTIVE_THEN_PARENT));
 
                 AuthzContext.actOnBehalfOf(identity("l3"), () -> {
                     levels.incrementAndGet();
@@ -190,7 +212,10 @@ public class AuthzContextTest {
 
     @Test
     public void actOnBehalfOfContextOverloadLinksParent() {
-        AuthzContext root = authenticated("root", SimpleGrant.permission("accounts/*"));
+        AuthzContext root = authenticated(
+                "root",
+                SimpleGrant.permission("act-on-behalf/bob"),
+                SimpleGrant.permission("accounts/*"));
         AuthzContext.bind(root);
 
         AuthzContext template = DefaultAuthzContext.builder()
@@ -206,9 +231,27 @@ public class AuthzContextTest {
             Assert.assertTrue(cur.isActingOnBehalfOf());
             Assert.assertEquals(cur.getParentContext().get().getIdentity().get().getUid(), "root");
             Assert.assertTrue(cur.hasPermission("orders/9"));
-            Assert.assertTrue(cur.hasPermission("accounts/1"));
+            Assert.assertFalse(cur.hasPermission("accounts/1"));
+            Assert.assertTrue(cur.hasPermission(
+                    "accounts/1", ParentPermissionLookup.EFFECTIVE_THEN_PARENT));
         });
         Assert.assertEquals(AuthzContext.obtain().getIdentity().get().getUid(), "root");
+    }
+
+    @Test(expectedExceptions = AuthzException.class)
+    public void actOnBehalfOfContextOverloadEnforcesPolicy() {
+        AuthzContext root = authenticated("root", SimpleGrant.permission("accounts/*"));
+        AuthzContext.bind(root);
+
+        AuthzContext template = DefaultAuthzContext.builder()
+                .identity(identity("bob"))
+                .authenticated(true)
+                .authenticationStrength(AuthenticationStrength.PASSWORD)
+                .grants(List.of(SimpleGrant.permission("orders/9")))
+                .build();
+
+        AuthzContext.actOnBehalfOf(template, () -> {
+        });
     }
 
     @Test(expectedExceptions = AuthzException.class)
@@ -330,6 +373,60 @@ public class AuthzContextTest {
             return AuthzContext.obtain().getIdentity().get().getUid();
         });
         Assert.assertEquals(uid, "bob");
+    }
+
+    @Test
+    public void temporaryPrivilegesUseContextClockForTtl() {
+        Instant fixedNow = Instant.parse("2026-01-15T12:00:00Z");
+        Clock fixed = Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        DefaultAuthzContext root = DefaultAuthzContext.builder()
+                .identity(identity("root"))
+                .authenticated(true)
+                .authenticationStrength(AuthenticationStrength.PASSWORD)
+                .grants(List.of(
+                        SimpleGrant.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION)))
+                .clock(fixed)
+                .build();
+        AuthzContext.bind(root);
+
+        AuthzContext.withTemporaryPrivileges(
+                List.of(SimpleGrant.permission("orders/1")),
+                Duration.ofMinutes(2),
+                () -> {
+                    DefaultAuthzContext cur = (DefaultAuthzContext) AuthzContext.obtain();
+                    Assert.assertEquals(cur.getClock(), fixed);
+                    Assert.assertEquals(cur.getValidTo().orElseThrow(), fixedNow.plus(Duration.ofMinutes(2)));
+                    Assert.assertTrue(cur.hasPermission("orders/1"));
+                    Assert.assertTrue(cur.isAuthenticated());
+                });
+    }
+
+    @Test(expectedExceptions = AuthzException.class)
+    public void actOnBehalfOfRejectsExpiredChildUsingContextClock() {
+        Instant fixedNow = Instant.parse("2026-01-15T12:00:00Z");
+        Clock fixed = Clock.fixed(fixedNow, ZoneOffset.UTC);
+
+        DefaultAuthzContext root = DefaultAuthzContext.builder()
+                .identity(identity("root"))
+                .authenticated(true)
+                .authenticationStrength(AuthenticationStrength.PASSWORD)
+                .grants(List.of(SimpleGrant.permission("act-on-behalf/bob")))
+                .clock(fixed)
+                .build();
+        AuthzContext.bind(root);
+
+        DefaultAuthzContext expiredChild = DefaultAuthzContext.builder()
+                .identity(identity("bob"))
+                .authenticated(true)
+                .authenticationStrength(AuthenticationStrength.PASSWORD)
+                .grants(List.of())
+                .validTo(fixedNow.minusSeconds(1))
+                .clock(fixed)
+                .build();
+
+        AuthzContext.actOnBehalfOf(expiredChild, () -> {
+        });
     }
 
     private static Identity identity(String uid) {

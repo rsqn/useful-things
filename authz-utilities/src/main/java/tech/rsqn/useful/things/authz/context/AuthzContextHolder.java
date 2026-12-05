@@ -144,6 +144,10 @@ final class AuthzContextHolder {
 
     private static AuthzContext prepareActOnBehalfChild(AuthzContext onBehalfOf) {
         AuthzContext parent = requireAuthenticatedForDelegation();
+        Identity target = onBehalfOf.getIdentity().orElseThrow(
+                () -> new AuthzException("actOnBehalfOf child requires Identity"));
+        // Same policy gate as Identity overload — constructing a child is not enough.
+        DefaultAuthzContextFactory.requireActOnBehalfPermission(parent, target);
         AuthzContext child;
         if (onBehalfOf instanceof DefaultAuthzContext defaultChild) {
             child = defaultChild.withParent(parent);
@@ -151,11 +155,7 @@ final class AuthzContextHolder {
                 && onBehalfOf.getParentContext().filter(p -> p == parent).isPresent()) {
             child = onBehalfOf;
         } else {
-            child = factory.onBehalfOf(
-                    parent,
-                    onBehalfOf.getIdentity().orElseThrow(
-                            () -> new AuthzException("actOnBehalfOf child requires Identity")),
-                    onBehalfOf.getGrants());
+            child = factory.onBehalfOf(parent, target, onBehalfOf.getGrants());
         }
         enforceDepth(child);
         enforceOptionalActOnBehalfTtl(child);
@@ -178,10 +178,10 @@ final class AuthzContextHolder {
                 ParentPermissionLookup.EFFECTIVE_ONLY)) {
             throw new AuthzException("current context lacks " + DefaultAuthzContextFactory.ESCALATE_PERMISSION);
         }
-        Instant validTo = Instant.now().plus(ttl);
         if (!(current instanceof DefaultAuthzContext defaultCurrent)) {
             throw new AuthzException("withTemporaryPrivileges requires DefaultAuthzContext");
         }
+        Instant validTo = defaultCurrent.getClock().instant().plus(ttl);
         DefaultAuthzContext child = defaultCurrent.withTemporaryGrants(grants, validTo);
         enforceDepth(child);
         return child;
@@ -219,7 +219,8 @@ final class AuthzContextHolder {
             return;
         }
         defaultChild.getValidTo().ifPresent(validTo -> {
-            Duration remaining = Duration.between(Instant.now(), validTo);
+            Instant now = defaultChild.getClock().instant();
+            Duration remaining = Duration.between(now, validTo);
             if (remaining.isNegative() || remaining.isZero()) {
                 throw new AuthzException("act-on-behalf context already expired");
             }

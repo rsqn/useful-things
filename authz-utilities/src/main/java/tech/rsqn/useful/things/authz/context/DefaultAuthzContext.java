@@ -150,7 +150,13 @@ public final class DefaultAuthzContext implements AuthzContext {
 
     @Override
     public boolean hasPermission(String permission) {
-        return hasPermission(permission, ParentPermissionLookup.EFFECTIVE_THEN_PARENT);
+        // Safe default: do not inherit parent privileges into delegate actions.
+        return hasPermission(permission, ParentPermissionLookup.EFFECTIVE_ONLY);
+    }
+
+    /** Clock used for grant/context expiry (shared with ambient TTL helpers). */
+    Clock getClock() {
+        return clock;
     }
 
     @Override
