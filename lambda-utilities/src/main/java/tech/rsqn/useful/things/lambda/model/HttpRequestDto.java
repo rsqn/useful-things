@@ -6,6 +6,7 @@ import org.springframework.util.StringUtils;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -23,6 +24,7 @@ public class HttpRequestDto {
     private Map<String, String> pathParameters = new HashMap<>();
     private Map<String, String> stageVariables = new HashMap<>();
     private String Body;
+    private boolean isBase64Encoded;
     private List<String> cookies;
 
     private String version;
@@ -41,6 +43,11 @@ public class HttpRequestDto {
         queryStringParameters = emptyIfNull(queryStringParameters);
         pathParameters = emptyIfNull(pathParameters);
         stageVariables = emptyIfNull(stageVariables);
+        // HTTP API also base64-encodes form POST bodies; decode so getParameter sees fields.
+        if (evt.getIsBase64Encoded() && Body != null) {
+            Body = new String(Base64.getDecoder().decode(Body), StandardCharsets.UTF_8);
+            isBase64Encoded = false;
+        }
         return this;
     }
 
@@ -144,6 +151,14 @@ public class HttpRequestDto {
 
     public void setBody(String body) {
         Body = body;
+    }
+
+    public boolean getIsBase64Encoded() {
+        return isBase64Encoded;
+    }
+
+    public void setIsBase64Encoded(boolean isBase64Encoded) {
+        this.isBase64Encoded = isBase64Encoded;
     }
 
     public List<String> getCookies() {
@@ -255,6 +270,7 @@ public class HttpRequestDto {
                 ", pathParameters=" + pathParameters +
                 ", stageVariables=" + stageVariables +
                 ", Body='" + Body + '\'' +
+                ", isBase64Encoded=" + isBase64Encoded +
                 ", cookies=" + cookies +
                 ", version='" + version + '\'' +
                 ", routeKey='" + routeKey + '\'' +

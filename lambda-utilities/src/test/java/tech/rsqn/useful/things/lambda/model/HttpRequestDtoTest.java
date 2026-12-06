@@ -4,6 +4,8 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -107,5 +109,32 @@ public class HttpRequestDtoTest {
         Assert.assertTrue(req.getQueryStringParameters().isEmpty());
         Assert.assertEquals(req.getParameter("grant_type"), "client_credentials");
         Assert.assertEquals(req.getParameter("client_id"), "fred");
+    }
+
+    @Test
+    public void with_base64FormBody_nullQuery_getParameterReadsFields() {
+        String form = "grant_type=client_credentials&client_id=fred&client_secret=secret";
+        APIGatewayV2HTTPEvent evt = new APIGatewayV2HTTPEvent();
+        evt.setRawPath("/token");
+        evt.setQueryStringParameters(null);
+        evt.setIsBase64Encoded(true);
+        evt.setBody(Base64.getEncoder().encodeToString(form.getBytes(StandardCharsets.UTF_8)));
+        Map<String, String> headers = new HashMap<>();
+        headers.put("content-type", "application/x-www-form-urlencoded");
+        evt.setHeaders(headers);
+        APIGatewayV2HTTPEvent.RequestContext ctx = new APIGatewayV2HTTPEvent.RequestContext();
+        APIGatewayV2HTTPEvent.RequestContext.Http http = new APIGatewayV2HTTPEvent.RequestContext.Http();
+        http.setMethod("POST");
+        http.setPath("/token");
+        ctx.setHttp(http);
+        evt.setRequestContext(ctx);
+
+        HttpRequestDto req = new HttpRequestDto().with(evt);
+
+        Assert.assertFalse(req.getIsBase64Encoded());
+        Assert.assertEquals(req.getBody(), form);
+        Assert.assertEquals(req.getParameter("grant_type"), "client_credentials");
+        Assert.assertEquals(req.getParameter("client_id"), "fred");
+        Assert.assertEquals(req.getParameter("client_secret"), "secret");
     }
 }
