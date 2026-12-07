@@ -148,12 +148,22 @@ public class WriteBehindDiskLedgerTest extends LedgerTestBase {
         RecordingDriver driver = new RecordingDriver();
         WriteBehindDiskLedger<TestRecord> wb = new WriteBehindDiskLedger<>(TestRecord.TYPE, driver);
         wb.setWriteQueueCapacity(50);
+
+        // Hold the writer before it observes the queue so all three singles + flush
+        // are already queued; otherwise the writer can race ahead and split batches.
+        CountDownLatch writerStarted = new CountDownLatch(1);
+        CountDownLatch allowWriter = new CountDownLatch(1);
+        wb.writerLoopStarted = writerStarted;
+        wb.writerStartGate = allowWriter;
         wb.init();
         this.ledger = wb;
+
+        Assert.assertTrue(writerStarted.await(5, TimeUnit.SECONDS), "writer thread should start");
 
         wb.write(createRecord("a", 1));
         wb.write(createRecord("b", 2));
         wb.write(createRecord("c", 3));
+        allowWriter.countDown();
         wb.flush();
 
         Assert.assertEquals(driver.batchAppendCount.get(), 1);
@@ -213,6 +223,41 @@ public class WriteBehindDiskLedgerTest extends LedgerTestBase {
         } catch (LedgerPersistException expected) {
             // good
         }
+
+        // close() must still complete after a terminal persist failure (tearDown path).
+        wb.close();
+        this.ledger = null;
+    }
+
+    @Test
+    public void flushAfterTerminalFailureRethrowsWithoutEnqueueing() throws Exception {
+        ledgerRegistry.setDefaultAutoFlush(false);
+        ledgerRegistry.setDefaultFlushIntervalWrites(10_000);
+        ledgerRegistry.setDefaultFlushIntervalSeconds(100.0);
+
+        FailingDriver driver = new FailingDriver(createDriver());
+        WriteBehindDiskLedger<TestRecord> wb = new WriteBehindDiskLedger<>(TestRecord.TYPE, driver);
+        wb.setWriteQueueCapacity(50);
+        wb.init();
+        this.ledger = wb;
+
+        wb.write(createRecord("x", 1));
+        try {
+            wb.flush();
+            Assert.fail("expected first flush to surface persistence failure");
+        } catch (LedgerPersistException expected) {
+            // good
+        }
+
+        try {
+            wb.flush();
+            Assert.fail("expected subsequent flush to rethrow the same terminal failure");
+        } catch (LedgerPersistException expected) {
+            // good — fail-fast, no second FlushItem race with a dying writer
+        }
+
+        wb.close();
+        this.ledger = null;
     }
 
     @Test
