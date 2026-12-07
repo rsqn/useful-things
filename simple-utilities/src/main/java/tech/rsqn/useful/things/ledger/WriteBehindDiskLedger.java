@@ -75,7 +75,26 @@ public class WriteBehindDiskLedger<T extends Record> extends DiskLedger<T> {
     private volatile BlockingQueue<QueueItem> queue;
     private volatile Thread writerThread;
     private volatile LedgerPersistException terminalFailure;
+    /**
+     * When false, {@link #flush()} still drains/waits but does not rethrow an already-known
+     * {@link #terminalFailure}. Used by {@link #close()} so cleanup can finish after a
+     * persistence failure that was already surfaced to the caller.
+     */
+    private volatile boolean rethrowTerminalFailureOnFlush = true;
     private final Object initLock = new Object();
+
+    /**
+     * Optional latch counted down once when the writer thread enters its loop.
+     * Same-package tests use this with {@link #writerStartGate} to enqueue work before
+     * the writer observes the queue.
+     */
+    CountDownLatch writerLoopStarted;
+
+    /**
+     * Optional gate: when non-null, the writer awaits it before the first {@code queue.take()}.
+     * Production leaves this null.
+     */
+    CountDownLatch writerStartGate;
 
     public WriteBehindDiskLedger(RecordType recordType, PersistenceDriver<T> driver) {
         super(recordType, driver);
@@ -227,6 +246,14 @@ public class WriteBehindDiskLedger<T extends Record> extends DiskLedger<T> {
 
     private void writerLoop() {
         try {
+            CountDownLatch started = writerLoopStarted;
+            if (started != null) {
+                started.countDown();
+            }
+            CountDownLatch gate = writerStartGate;
+            if (gate != null && !gate.await(30, TimeUnit.SECONDS)) {
+                LOG.log(Level.SEVERE, "Timed out waiting for writer start gate");
+            }
             while (true) {
                 QueueItem item = queue.take();
                 if (handleQueueItem(item)) {
@@ -352,10 +379,20 @@ public class WriteBehindDiskLedger<T extends Record> extends DiskLedger<T> {
             super.flush();
             return;
         }
+        // Already-failed ledger: fail fast on normal flush, or no-op during close cleanup.
+        if (terminalFailure != null) {
+            if (rethrowTerminalFailureOnFlush) {
+                rethrowTerminalFailure();
+            }
+            return;
+        }
         // Second close() or flush() after the writer has exited would block on put(Flush) forever.
         if (writerThread != null && !writerThread.isAlive()) {
             drainQueueFullyOnWriter();
             super.flush();
+            if (rethrowTerminalFailureOnFlush) {
+                rethrowTerminalFailure();
+            }
             return;
         }
         CountDownLatch latch = new CountDownLatch(1);
@@ -373,8 +410,24 @@ public class WriteBehindDiskLedger<T extends Record> extends DiskLedger<T> {
             Thread.currentThread().interrupt();
             return;
         }
-        rethrowTerminalFailure();
+        if (rethrowTerminalFailureOnFlush) {
+            rethrowTerminalFailure();
+        }
         super.flush();
+    }
+
+    /**
+     * Shuts down the writer and driver. If persistence already failed and that failure was
+     * surfaced earlier, close still completes cleanup instead of rethrowing the same exception.
+     */
+    @Override
+    public void close() throws Exception {
+        rethrowTerminalFailureOnFlush = false;
+        try {
+            super.close();
+        } finally {
+            rethrowTerminalFailureOnFlush = true;
+        }
     }
 
     @Override
