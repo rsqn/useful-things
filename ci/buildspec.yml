@@ -1,0 +1,82 @@
+# CodeBuild — useful-things verify + SNAPSHOT publish to CodeArtifact (us-east-1).
+# Does NOT publish to Maven Central.
+version: 0.2
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: us-east-1
+    CODEARTIFACT_DOMAIN: totem
+    CODEARTIFACT_REPOSITORY: java
+    PUBLISH_ON_BRANCH: master
+
+phases:
+  install:
+    runtime-versions:
+      java: corretto21
+    commands:
+      - echo "useful-things CodeBuild — verify + CodeArtifact SNAPSHOT publish"
+      - java -version
+      - mvn -v
+  pre_build:
+    commands:
+      - |
+        if [ -z "${CODEARTIFACT_DOMAIN_OWNER}" ]; then
+          export CODEARTIFACT_DOMAIN_OWNER=$(aws sts get-caller-identity --query Account --output text)
+        fi
+        echo "Domain=${CODEARTIFACT_DOMAIN} owner=${CODEARTIFACT_DOMAIN_OWNER} repo=${CODEARTIFACT_REPOSITORY}"
+      - |
+        export CODEARTIFACT_AUTH_TOKEN=$(aws codeartifact get-authorization-token \
+          --domain "${CODEARTIFACT_DOMAIN}" \
+          --domain-owner "${CODEARTIFACT_DOMAIN_OWNER}" \
+          --query authorizationToken \
+          --output text)
+      - |
+        if [ -z "${CODEARTIFACT_REPO_URL}" ]; then
+          export CODEARTIFACT_REPO_URL=$(aws codeartifact get-repository-endpoint \
+            --domain "${CODEARTIFACT_DOMAIN}" \
+            --domain-owner "${CODEARTIFACT_DOMAIN_OWNER}" \
+            --repository "${CODEARTIFACT_REPOSITORY}" \
+            --format maven \
+            --query repositoryEndpoint \
+            --output text)
+        fi
+        echo "CODEARTIFACT_REPO_URL=${CODEARTIFACT_REPO_URL}"
+      - |
+        mkdir -p "${HOME}/.m2"
+        sed \
+          -e "s|__CODEARTIFACT_REPO_URL__|${CODEARTIFACT_REPO_URL}|g" \
+          -e "s|__CODEARTIFACT_AUTH_TOKEN__|${CODEARTIFACT_AUTH_TOKEN}|g" \
+          ci/codeartifact/settings.xml.template > "${HOME}/.m2/settings.xml"
+      - export CODEARTIFACT_REPO_URL CODEARTIFACT_AUTH_TOKEN CODEARTIFACT_DOMAIN_OWNER
+  build:
+    commands:
+      - make build
+      - |
+        BRANCH="${CODEBUILD_WEBHOOK_HEAD_REF:-}"
+        BRANCH="${BRANCH#refs/heads/}"
+        if [ -z "${BRANCH}" ]; then
+          BRANCH="${CODEBUILD_SOURCE_VERSION:-}"
+        fi
+        echo "Source branch/ref: ${BRANCH}"
+        VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+        echo "Project version: ${VERSION}"
+        case "${VERSION}" in
+          *-SNAPSHOT)
+            if [ "${FORCE_PUBLISH:-0}" = "1" ] || [ "${BRANCH}" = "${PUBLISH_ON_BRANCH}" ]; then
+              echo "Publishing SNAPSHOT ${VERSION} to CodeArtifact (not Maven Central)..."
+              mvn deploy -DskipTests -s "${HOME}/.m2/settings.xml"
+            else
+              echo "Skipping publish — SNAPSHOT publish only on branch '${PUBLISH_ON_BRANCH}' (or FORCE_PUBLISH=1)"
+            fi
+            ;;
+          *)
+            echo "Skipping publish — version ${VERSION} is not a SNAPSHOT (releases are manual/future)"
+            ;;
+        esac
+  post_build:
+    commands:
+      - echo "Build finished for ${CODEBUILD_RESOLVED_SOURCE_VERSION:-local}"
+
+cache:
+  paths:
+    - '/root/.m2/repository/**/*'

@@ -1,20 +1,21 @@
 package tech.rsqn.useful.things.storage;
 
 
-import com.amazonaws.util.IOUtils;
+import org.apache.commons.io.IOUtils;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 
 public class IOUtil {
 
     public static String readResourceToString(String name) {
         try {
             URL url = IOUtil.class.getResource(name);
-            if ( url != null) {
+            if (url != null) {
                 return IOUtil.readToString(url.openStream());
             } else {
                 throw new RuntimeException("Resource not found  " + name);
@@ -27,7 +28,7 @@ public class IOUtil {
     public static byte[] readResourceToByteArray(String name) {
         try {
             URL url = IOUtil.class.getResource(name);
-            if ( url != null) {
+            if (url != null) {
                 return IOUtils.toByteArray(url.openStream());
             } else {
                 throw new RuntimeException("Resource not found  " + name);
@@ -39,7 +40,7 @@ public class IOUtil {
 
     public static String readToString(InputStream is) {
         try {
-            return IOUtils.toString(is);
+            return IOUtils.toString(is, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new RuntimeException("Exception reading stream " + e, e);
         }

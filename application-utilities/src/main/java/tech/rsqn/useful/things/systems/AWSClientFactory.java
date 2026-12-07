@@ -1,45 +1,71 @@
 package tech.rsqn.useful.things.systems;
 
-import com.amazonaws.auth.AWSCredentials;
-import com.amazonaws.auth.BasicAWSCredentials;
-import com.amazonaws.regions.RegionUtils;
-import com.amazonaws.services.s3.AmazonS3Client;
-import com.amazonaws.services.simplesystemsmanagement.AWSSimpleSystemsManagementClient;
 import org.springframework.beans.factory.InitializingBean;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.ssm.SsmClient;
 
 
+/**
+ * Factory for AWS SDK v2 clients.
+ * <p>
+ * API break in 1.0.103: returns {@link S3Client}/{@link SsmClient} instead of
+ * AWS SDK v1 {@code AmazonS3Client}/{@code AWSSimpleSystemsManagementClient}.
+ */
 public class AWSClientFactory implements InitializingBean {
 
     private String accessKey;
     private String secretKey;
     private String region;
 
-    
+
+    public String getAccessKey() {
+        return accessKey;
+    }
+
     public void setAccessKey(String accessKey) {
         this.accessKey = accessKey;
     }
 
-    
+    public String getSecretKey() {
+        return secretKey;
+    }
+
     public void setSecretKey(String secretKey) {
         this.secretKey = secretKey;
     }
 
-    
+    public String getRegion() {
+        return region;
+    }
+
     public void setRegion(String region) {
         this.region = region;
     }
 
-    public AmazonS3Client s3Client() {
-        AWSCredentials credentials = new BasicAWSCredentials(accessKey, secretKey);
-        AmazonS3Client client = new AmazonS3Client(credentials);
-        return client;
+    public S3Client s3Client() {
+        return S3Client.builder()
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(accessKey, secretKey)))
+                .region(resolveRegion())
+                .build();
     }
 
-    public AWSSimpleSystemsManagementClient systemsManagementClient() {
-        AWSCredentials credentials = new BasicAWSCredentials(accessKey, secretKey);
-        AWSSimpleSystemsManagementClient client = new AWSSimpleSystemsManagementClient(credentials);
-        client.setRegion(RegionUtils.getRegion(region));
-        return client;
+    public SsmClient systemsManagementClient() {
+        return SsmClient.builder()
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(accessKey, secretKey)))
+                .region(resolveRegion())
+                .build();
+    }
+
+    private Region resolveRegion() {
+        if (region != null && region.length() > 0) {
+            return Region.of(region);
+        }
+        return Region.AP_SOUTHEAST_2;
     }
 
     @Override

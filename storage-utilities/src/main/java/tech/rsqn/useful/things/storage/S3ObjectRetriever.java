@@ -1,27 +1,49 @@
 package tech.rsqn.useful.things.storage;
 
-import com.amazonaws.AmazonClientException;
-import com.amazonaws.AmazonServiceException;
-import com.amazonaws.ClientConfiguration;
-import com.amazonaws.regions.Region;
-import com.amazonaws.regions.Regions;
-import com.amazonaws.services.s3.AmazonS3;
-import com.amazonaws.services.s3.AmazonS3ClientBuilder;
-import com.amazonaws.services.s3.model.GetObjectRequest;
-import com.amazonaws.services.s3.model.S3Object;
-import com.amazonaws.services.s3.model.S3ObjectInputStream;
 import org.apache.commons.io.IOUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
+import software.amazon.awssdk.http.apache.ProxyConfiguration;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 
 import java.io.IOException;
 import java.io.StringWriter;
+import java.net.URI;
 
+/**
+ * Reads an S3 object into a String.
+ * <p>
+ * API break in 1.0.103: uses AWS SDK v2 {@link S3Client}.
+ */
 public class S3ObjectRetriever {
 
     private Logger LOG = LoggerFactory.getLogger(getClass());
-    private AmazonS3 s3Client;
+    private S3Client s3Client;
     private String region = null;
+
+    public String getRegion() {
+        return region;
+    }
+
+    public void setRegion(String region) {
+        this.region = region;
+    }
+
+    public S3Client getS3Client() {
+        return s3Client;
+    }
+
+    public void setS3Client(S3Client s3Client) {
+        this.s3Client = s3Client;
+    }
 
     public String getS3Object(String bucket, String path, String encoding) {
 
@@ -33,13 +55,11 @@ public class S3ObjectRetriever {
             bucket = "";
         }
 
-        S3Object s3Object = null;
         try {
             LOG.info("Retrieving an object from S3.");
-            s3Object = s3Client.getObject(new GetObjectRequest(bucket, path));
+            ResponseInputStream<GetObjectResponse> s3ObjectInputStream = s3Client.getObject(
+                    GetObjectRequest.builder().bucket(bucket).key(path).build());
             LOG.info("Object Retrieved Successfully from S3");
-
-            S3ObjectInputStream s3ObjectInputStream = s3Object.getObjectContent();
 
             StringWriter writer = new StringWriter();
             try {
@@ -47,41 +67,46 @@ public class S3ObjectRetriever {
                 return writer.toString();
             } catch (IOException e) {
                 LOG.error("IO Error: " + e.getMessage());
+            } finally {
+                IOUtils.closeQuietly(s3ObjectInputStream);
             }
 
-        } catch (AmazonServiceException ase) {
-            LOG.error("Caught an AmazonServiceException.");
+        } catch (AwsServiceException ase) {
+            LOG.error("Caught an AwsServiceException.");
             LOG.error("Error Message:    " + ase.getMessage());
-            LOG.error("HTTP Status Code: " + ase.getStatusCode());
-            LOG.error("AWS Error Code:   " + ase.getErrorCode());
-            LOG.error("Error Type:       " + ase.getErrorType());
-            LOG.error("Request ID:       " + ase.getRequestId());
-        } catch (AmazonClientException ace) {
-            LOG.error("Caught an AmazonClientException.");
+            LOG.error("HTTP Status Code: " + ase.statusCode());
+            LOG.error("AWS Error Code:   " + ase.awsErrorDetails().errorCode());
+            LOG.error("Request ID:       " + ase.requestId());
+        } catch (SdkClientException ace) {
+            LOG.error("Caught an SdkClientException.");
             LOG.error("Error Message: " + ace.getMessage());
         }
         return null;
     }
 
     private void connect() {
-        ClientConfiguration clientConfig = null;
-
-        if (System.getProperty("proxyHost") != null) {
-            LOG.info("Connecting with proxy to s3 via " + System.getProperty("proxyHost") + ":" + System.getProperty("proxyPort"));
-            clientConfig = new ClientConfiguration();
-            clientConfig.setProxyHost(System.getProperty("proxyHost"));
-            clientConfig.setProxyPort(Integer.parseInt(System.getProperty("proxyPort")));
+        if (s3Client != null) {
+            return;
         }
 
-        if (clientConfig == null) {
-            s3Client = AmazonS3ClientBuilder.standard().build();
-        } else {
-            s3Client = AmazonS3ClientBuilder.standard().withClientConfiguration(clientConfig).build();
+        S3ClientBuilder builder = S3Client.builder();
+
+        if (System.getProperty("proxyHost") != null) {
+            String proxyHost = System.getProperty("proxyHost");
+            String proxyPort = System.getProperty("proxyPort");
+            LOG.info("Connecting with proxy to s3 via " + proxyHost + ":" + proxyPort);
+            builder.httpClient(
+                    ApacheHttpClient.builder()
+                            .proxyConfiguration(ProxyConfiguration.builder()
+                                    .endpoint(URI.create("http://" + proxyHost + ":" + proxyPort))
+                                    .build())
+                            .build());
         }
 
         if (region != null) {
-            Region r = Region.getRegion(Regions.fromName(region));
-            s3Client.setRegion(r);
+            builder.region(Region.of(region));
         }
+
+        s3Client = builder.build();
     }
 }

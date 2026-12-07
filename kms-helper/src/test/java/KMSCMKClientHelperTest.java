@@ -1,15 +1,14 @@
-import com.amazonaws.services.kms.model.GenerateDataKeyResult;
 import org.bouncycastle.util.encoders.Hex;
 import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
 import tech.rsqn.useful.things.kmshelper.Base64ClientHelper;
 import tech.rsqn.useful.things.kmshelper.Base64ClientHelperImpl;
 import tech.rsqn.useful.things.kmshelper.KMSCMKClientHelper;
 import tech.rsqn.useful.things.kmshelper.KMSCMKClientHelperImpl;
-
-import java.nio.ByteBuffer;
 
 import static org.mockito.Mockito.when;
 
@@ -23,8 +22,6 @@ public class KMSCMKClientHelperTest {
 
     @BeforeClass
     public void setUp() {
-//        kmsCmkClientHelper = new KMSCMKClientHelperImpl();
-//        kmsCmkClientHelper.setCMKKeyArn(cmkArnTest);
         kmsCmkClientHelper = Mockito.mock(KMSCMKClientHelperImpl.class);
         base64ClientHelper = new Base64ClientHelperImpl();
 
@@ -35,8 +32,9 @@ public class KMSCMKClientHelperTest {
         when(kmsCmkClientHelper.decrypt("[B@68b58644".getBytes(base64ClientHelper.getCharset())))
             .thenReturn(value);
 
-        GenerateDataKeyResult gdkr = new GenerateDataKeyResult();
-        gdkr.setPlaintext(ByteBuffer.wrap(Hex.decode(dekKeyTest)));
+        GenerateDataKeyResponse gdkr = GenerateDataKeyResponse.builder()
+            .plaintext(SdkBytes.fromByteArray(Hex.decode(dekKeyTest)))
+            .build();
         when(kmsCmkClientHelper.generateDataKey(cmkArnTest)).thenReturn(gdkr);
 
         when(kmsCmkClientHelper.generateRandom(2)).thenReturn(Hex.decode("99"));
@@ -70,9 +68,9 @@ public class KMSCMKClientHelperTest {
 
     @Test
     public void generateDataKeyTest() {
-        GenerateDataKeyResult result = kmsCmkClientHelper.generateDataKey(cmkArnTest);
+        GenerateDataKeyResponse result = kmsCmkClientHelper.generateDataKey(cmkArnTest);
 
-        Assert.assertEquals(result.getPlaintext().array(), Hex.decode(dekKeyTest));
+        Assert.assertEquals(result.plaintext().asByteArray(), Hex.decode(dekKeyTest));
     }
 
     @Test
