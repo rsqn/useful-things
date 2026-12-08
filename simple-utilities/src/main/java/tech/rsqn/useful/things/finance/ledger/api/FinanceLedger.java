@@ -25,7 +25,6 @@ import tech.rsqn.useful.things.ledger.MemoryLedger;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,23 +32,31 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Finance façade over an append-only {@link Ledger}. Owns invariants for movements,
  * settle/cancel/compensate, fees, tags, idempotency, balance derivation, and snapshots.
+ * <p>
+ * <strong>Concurrency:</strong> Concurrent callers are supported (same expectation as the core
+ * ledger write API). Domain operations share a façade lock so projection state (lifecycle,
+ * idempotency, correlation) stays consistent with appends and with optional
+ * {@link AppendCondition} check+append. The underlying {@link Ledger#write} remains the
+ * concurrent-capable event log.
  */
 public class FinanceLedger implements AutoCloseable {
 
     private final Ledger<FinanceLedgerRecord> ledger;
     private final LifecycleProjection projection = new LifecycleProjection();
-    private final Object writeLock = new Object();
-    private final ConcurrentHashMap<String, Object> scopeLocks = new ConcurrentHashMap<>();
-    private IdempotencyPolicy idempotencyPolicy = IdempotencyPolicy.REJECT_DUPLICATE;
-    private final List<AppendCondition> conditions = new ArrayList<>();
-    private SummingLogic defaultConditionSumming;
-    private boolean flushAfterAppend = true;
+    /** Serializes finance domain ops (append + projection + condition checks). */
+    private final ReentrantLock domainLock = new ReentrantLock();
+    private volatile IdempotencyPolicy idempotencyPolicy = IdempotencyPolicy.REJECT_DUPLICATE;
+    private final CopyOnWriteArrayList<AppendCondition> conditions = new CopyOnWriteArrayList<>();
+    private volatile SummingLogic defaultConditionSumming;
+    private volatile boolean flushAfterAppend = true;
 
     public FinanceLedger(Ledger<FinanceLedgerRecord> ledger) {
         this.ledger = Objects.requireNonNull(ledger, "ledger");
@@ -108,15 +115,11 @@ public class FinanceLedger implements AutoCloseable {
     }
 
     public LifecycleState lifecycleOf(String correlationId) {
-        synchronized (writeLock) {
-            return projection.lifecycleOf(correlationId);
-        }
+        return underDomainLock(() -> projection.lifecycleOf(correlationId));
     }
 
     public long headSequenceId() {
-        synchronized (writeLock) {
-            return projection.getHeadSequenceId();
-        }
+        return underDomainLock(projection::getHeadSequenceId);
     }
 
     public AppendResult recordMovement(MovementRequest request) {
@@ -147,7 +150,8 @@ public class FinanceLedger implements AutoCloseable {
                 request.getTags(),
                 record);
 
-        return appendWithGuards(appendRequest, record, request.getAssetId(), request.getAccountRef());
+        return underDomainLock(() -> appendLocked(appendRequest, record,
+                request.getAssetId(), request.getAccountRef()));
     }
 
     public AppendResult settle(String correlationId) {
@@ -156,7 +160,7 @@ public class FinanceLedger implements AutoCloseable {
 
     public AppendResult settle(String correlationId, String idempotencyKey, Map<String, String> tags) {
         Objects.requireNonNull(correlationId, "correlationId");
-        synchronized (writeLock) {
+        return underDomainLock(() -> {
             MovementRecord opening = requireOpening(correlationId);
             LifecycleState current = projection.lifecycleOf(correlationId);
             if (current != LifecycleState.PENDING) {
@@ -184,7 +188,7 @@ public class FinanceLedger implements AutoCloseable {
                     tags,
                     record);
             return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
-        }
+        });
     }
 
     public AppendResult cancel(String correlationId) {
@@ -193,7 +197,7 @@ public class FinanceLedger implements AutoCloseable {
 
     public AppendResult cancel(String correlationId, String idempotencyKey, Map<String, String> tags) {
         Objects.requireNonNull(correlationId, "correlationId");
-        synchronized (writeLock) {
+        return underDomainLock(() -> {
             MovementRecord opening = requireOpening(correlationId);
             LifecycleState current = projection.lifecycleOf(correlationId);
             if (current != LifecycleState.PENDING) {
@@ -221,7 +225,7 @@ public class FinanceLedger implements AutoCloseable {
                     tags,
                     record);
             return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
-        }
+        });
     }
 
     public AppendResult compensate(String correlationId,
@@ -242,7 +246,7 @@ public class FinanceLedger implements AutoCloseable {
         if (quantity.signum() < 0) {
             throw new FinanceLedgerException("compensation quantity must be non-negative magnitude");
         }
-        synchronized (writeLock) {
+        return underDomainLock(() -> {
             MovementRecord opening = requireOpening(correlationId);
             LifecycleState current = projection.lifecycleOf(correlationId);
             if (current != LifecycleState.SETTLED) {
@@ -272,7 +276,7 @@ public class FinanceLedger implements AutoCloseable {
                     tags,
                     record);
             return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
-        }
+        });
     }
 
     public AppendResult attachTags(String correlationId, Long targetSequenceId, Map<String, String> tags) {
@@ -280,11 +284,12 @@ public class FinanceLedger implements AutoCloseable {
         if (tags.isEmpty()) {
             throw new FinanceLedgerException("tags must not be empty");
         }
-        synchronized (writeLock) {
+        return underDomainLock(() -> {
             String assetId = null;
             String accountRef = null;
-            if (correlationId != null) {
-                MovementRecord opening = projection.openingOf(correlationId);
+            String resolvedCorrelation = correlationId;
+            if (resolvedCorrelation != null) {
+                MovementRecord opening = projection.openingOf(resolvedCorrelation);
                 if (opening != null) {
                     assetId = opening.getAssetId();
                     accountRef = opening.getAccountRef();
@@ -295,13 +300,13 @@ public class FinanceLedger implements AutoCloseable {
                 if (existing != null) {
                     assetId = existing.getAssetId();
                     accountRef = existing.getAccountRef();
-                    if (correlationId == null) {
-                        correlationId = existing.getCorrelationId();
+                    if (resolvedCorrelation == null) {
+                        resolvedCorrelation = existing.getCorrelationId();
                     }
                 }
             }
             TagAttachmentRecord record = new TagAttachmentRecord();
-            record.setCorrelationId(correlationId);
+            record.setCorrelationId(resolvedCorrelation);
             record.setTargetSequenceId(targetSequenceId);
             record.setAssetId(assetId);
             record.setAccountRef(accountRef);
@@ -310,7 +315,7 @@ public class FinanceLedger implements AutoCloseable {
                     AppendRequest.Kind.TAG,
                     assetId,
                     accountRef,
-                    correlationId,
+                    resolvedCorrelation,
                     null,
                     null,
                     null,
@@ -318,12 +323,12 @@ public class FinanceLedger implements AutoCloseable {
                     tags,
                     record);
             return appendLocked(appendRequest, record, assetId, accountRef);
-        }
+        });
     }
 
     public AppendResult requestSnapshot(SnapshotRequest request) {
         Objects.requireNonNull(request, "request");
-        synchronized (writeLock) {
+        return underDomainLock(() -> {
             long head = projection.getHeadSequenceId();
             long asOf = request.getAsOfSequenceId() == null ? head : request.getAsOfSequenceId();
             if (asOf > head) {
@@ -350,17 +355,6 @@ public class FinanceLedger implements AutoCloseable {
             record.setMeasures(view.getMeasures());
             record.setCorrelationId("snapshot:" + request.getScopeId() + ":" + asOf);
 
-            AppendRequest appendRequest = new AppendRequest(
-                    AppendRequest.Kind.SNAPSHOT,
-                    request.getAssetId(),
-                    request.getAccountRef(),
-                    record.getCorrelationId(),
-                    null,
-                    null,
-                    null,
-                    null,
-                    null,
-                    record);
             // Snapshots skip condition hooks (they do not change positions).
             long seq = ledger.write(record);
             if (seq < 0) {
@@ -371,25 +365,20 @@ public class FinanceLedger implements AutoCloseable {
                 ledger.flush();
             }
             return new AppendResult(seq, record.getCorrelationId(), false, record);
-        }
+        });
     }
 
     public BalanceView balance(BalanceQuery query) {
         Objects.requireNonNull(query, "query");
-        synchronized (writeLock) {
-            return deriveBalanceLocked(query);
-        }
+        return underDomainLock(() -> deriveBalanceLocked(query));
     }
 
-    private AppendResult appendWithGuards(AppendRequest appendRequest,
-                                          FinanceLedgerRecord record,
-                                          String assetId,
-                                          String accountRef) {
-        Object scopeLock = scopeLocks.computeIfAbsent(scopeKey(assetId, accountRef), k -> new Object());
-        synchronized (scopeLock) {
-            synchronized (writeLock) {
-                return appendLocked(appendRequest, record, assetId, accountRef);
-            }
+    private <T> T underDomainLock(Supplier<T> action) {
+        domainLock.lock();
+        try {
+            return action.get();
+        } finally {
+            domainLock.unlock();
         }
     }
 
@@ -674,10 +663,6 @@ public class FinanceLedger implements AutoCloseable {
             map.put(key, BigDecimal.ZERO);
         }
         return map;
-    }
-
-    private static String scopeKey(String assetId, String accountRef) {
-        return String.valueOf(assetId) + "|" + String.valueOf(accountRef);
     }
 
     @Override

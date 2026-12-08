@@ -12,6 +12,8 @@ import java.util.Map;
 
 /**
  * Rebuildable projection of correlationId → effective lifecycle and opening movement.
+ * Not thread-safe on its own — {@link tech.rsqn.useful.things.finance.ledger.api.FinanceLedger}
+ * accesses it only under the façade domain lock so concurrent callers remain correct.
  */
 public final class LifecycleProjection {
     private final Map<String, LifecycleState> lifecycleByCorrelation = new HashMap<>();

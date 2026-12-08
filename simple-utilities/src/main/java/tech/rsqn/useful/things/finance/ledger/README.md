@@ -2,6 +2,6 @@
 
 Append-only finance layer on `tech.rsqn.useful.things.ledger`. Balances are derived via filters + caller-supplied `SummingLogic`; snapshots are on-demand and must match a full sum for the same scope.
 
-## Concurrency (explicit non-goal)
+## Concurrency
 
-This façade is **not** designed for concurrent writers. Callers must serialize access externally. Missing concurrency soak tests and the absence of additional concurrent locking are **intentional**, not gaps.
+Concurrent callers are **in scope**, consistent with the core ledger write API. The façade serializes domain operations (append + lifecycle/idempotency projection + optional condition check) so concurrent movements, settles, cancels, compensations, and balance reads stay correct. See `FinanceLedgerConcurrencyTest`.
