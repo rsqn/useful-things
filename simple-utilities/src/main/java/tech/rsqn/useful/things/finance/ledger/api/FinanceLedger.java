@@ -25,6 +25,7 @@ import tech.rsqn.useful.things.ledger.MemoryLedger;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,26 +34,23 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /**
  * Finance façade over an append-only {@link Ledger}. Owns invariants for movements,
  * settle/cancel/compensate, fees, tags, idempotency, balance derivation, and snapshots.
  * <p>
  * <strong>Concurrency:</strong> Concurrent callers are supported (same expectation as the core
- * ledger write API). Domain operations share a façade lock so projection state (lifecycle,
- * idempotency, correlation) stays consistent with appends and with optional
- * {@link AppendCondition} check+append. The underlying {@link Ledger#write} remains the
- * concurrent-capable event log.
+ * ledger write API). Operations take fine-grained {@link NamedResourceLocks} keyed by
+ * {@code scope:asset|account}, {@code corr:correlationId}, and {@code idem:key} (acquired in
+ * sorted name order) so check+append, settle races, idempotency, and sufficient-funds stay
+ * correct without a single global domain lock.
  */
 public class FinanceLedger implements AutoCloseable {
 
     private final Ledger<FinanceLedgerRecord> ledger;
     private final LifecycleProjection projection = new LifecycleProjection();
-    /** Serializes finance domain ops (append + projection + condition checks). */
-    private final ReentrantLock domainLock = new ReentrantLock();
+    private final NamedResourceLocks resourceLocks = new NamedResourceLocks();
     private volatile IdempotencyPolicy idempotencyPolicy = IdempotencyPolicy.REJECT_DUPLICATE;
     private final CopyOnWriteArrayList<AppendCondition> conditions = new CopyOnWriteArrayList<>();
     private volatile SummingLogic defaultConditionSumming;
@@ -115,11 +113,11 @@ public class FinanceLedger implements AutoCloseable {
     }
 
     public LifecycleState lifecycleOf(String correlationId) {
-        return underDomainLock(() -> projection.lifecycleOf(correlationId));
+        return projection.lifecycleOf(correlationId);
     }
 
     public long headSequenceId() {
-        return underDomainLock(projection::getHeadSequenceId);
+        return projection.getHeadSequenceId();
     }
 
     public AppendResult recordMovement(MovementRequest request) {
@@ -150,8 +148,9 @@ public class FinanceLedger implements AutoCloseable {
                 request.getTags(),
                 record);
 
-        return underDomainLock(() -> appendLocked(appendRequest, record,
-                request.getAssetId(), request.getAccountRef()));
+        return resourceLocks.call(
+                lockNames(request.getAssetId(), request.getAccountRef(), correlationId, request.getIdempotencyKey()),
+                () -> appendLocked(appendRequest, record, request.getAssetId(), request.getAccountRef()));
     }
 
     public AppendResult settle(String correlationId) {
@@ -160,35 +159,38 @@ public class FinanceLedger implements AutoCloseable {
 
     public AppendResult settle(String correlationId, String idempotencyKey, Map<String, String> tags) {
         Objects.requireNonNull(correlationId, "correlationId");
-        return underDomainLock(() -> {
-            MovementRecord opening = requireOpening(correlationId);
-            LifecycleState current = projection.lifecycleOf(correlationId);
-            if (current != LifecycleState.PENDING) {
-                throw new FinanceLedgerException(
-                        "settle requires PENDING lifecycle, was " + current + " for " + correlationId);
-            }
-            StateTransitionRecord record = new StateTransitionRecord();
-            record.setCorrelationId(correlationId);
-            record.setToState(LifecycleState.SETTLED);
-            record.setAssetId(opening.getAssetId());
-            record.setAccountRef(opening.getAccountRef());
-            record.setIdempotencyKey(idempotencyKey);
-            if (tags != null) {
-                record.setTags(tags);
-            }
-            AppendRequest appendRequest = new AppendRequest(
-                    AppendRequest.Kind.SETTLE,
-                    opening.getAssetId(),
-                    opening.getAccountRef(),
-                    correlationId,
-                    opening.getDirectionType(),
-                    opening.getQuantity(),
-                    LifecycleState.SETTLED,
-                    idempotencyKey,
-                    tags,
-                    record);
-            return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
-        });
+        MovementRecord peek = requireOpening(correlationId);
+        return resourceLocks.call(
+                lockNames(peek.getAssetId(), peek.getAccountRef(), correlationId, idempotencyKey),
+                () -> {
+                    MovementRecord opening = requireOpening(correlationId);
+                    LifecycleState current = projection.lifecycleOf(correlationId);
+                    if (current != LifecycleState.PENDING) {
+                        throw new FinanceLedgerException(
+                                "settle requires PENDING lifecycle, was " + current + " for " + correlationId);
+                    }
+                    StateTransitionRecord record = new StateTransitionRecord();
+                    record.setCorrelationId(correlationId);
+                    record.setToState(LifecycleState.SETTLED);
+                    record.setAssetId(opening.getAssetId());
+                    record.setAccountRef(opening.getAccountRef());
+                    record.setIdempotencyKey(idempotencyKey);
+                    if (tags != null) {
+                        record.setTags(tags);
+                    }
+                    AppendRequest appendRequest = new AppendRequest(
+                            AppendRequest.Kind.SETTLE,
+                            opening.getAssetId(),
+                            opening.getAccountRef(),
+                            correlationId,
+                            opening.getDirectionType(),
+                            opening.getQuantity(),
+                            LifecycleState.SETTLED,
+                            idempotencyKey,
+                            tags,
+                            record);
+                    return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
+                });
     }
 
     public AppendResult cancel(String correlationId) {
@@ -197,35 +199,38 @@ public class FinanceLedger implements AutoCloseable {
 
     public AppendResult cancel(String correlationId, String idempotencyKey, Map<String, String> tags) {
         Objects.requireNonNull(correlationId, "correlationId");
-        return underDomainLock(() -> {
-            MovementRecord opening = requireOpening(correlationId);
-            LifecycleState current = projection.lifecycleOf(correlationId);
-            if (current != LifecycleState.PENDING) {
-                throw new FinanceLedgerException(
-                        "cancel requires PENDING lifecycle, was " + current + " for " + correlationId);
-            }
-            StateTransitionRecord record = new StateTransitionRecord();
-            record.setCorrelationId(correlationId);
-            record.setToState(LifecycleState.CANCELLED);
-            record.setAssetId(opening.getAssetId());
-            record.setAccountRef(opening.getAccountRef());
-            record.setIdempotencyKey(idempotencyKey);
-            if (tags != null) {
-                record.setTags(tags);
-            }
-            AppendRequest appendRequest = new AppendRequest(
-                    AppendRequest.Kind.CANCEL,
-                    opening.getAssetId(),
-                    opening.getAccountRef(),
-                    correlationId,
-                    opening.getDirectionType(),
-                    opening.getQuantity(),
-                    LifecycleState.CANCELLED,
-                    idempotencyKey,
-                    tags,
-                    record);
-            return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
-        });
+        MovementRecord peek = requireOpening(correlationId);
+        return resourceLocks.call(
+                lockNames(peek.getAssetId(), peek.getAccountRef(), correlationId, idempotencyKey),
+                () -> {
+                    MovementRecord opening = requireOpening(correlationId);
+                    LifecycleState current = projection.lifecycleOf(correlationId);
+                    if (current != LifecycleState.PENDING) {
+                        throw new FinanceLedgerException(
+                                "cancel requires PENDING lifecycle, was " + current + " for " + correlationId);
+                    }
+                    StateTransitionRecord record = new StateTransitionRecord();
+                    record.setCorrelationId(correlationId);
+                    record.setToState(LifecycleState.CANCELLED);
+                    record.setAssetId(opening.getAssetId());
+                    record.setAccountRef(opening.getAccountRef());
+                    record.setIdempotencyKey(idempotencyKey);
+                    if (tags != null) {
+                        record.setTags(tags);
+                    }
+                    AppendRequest appendRequest = new AppendRequest(
+                            AppendRequest.Kind.CANCEL,
+                            opening.getAssetId(),
+                            opening.getAccountRef(),
+                            correlationId,
+                            opening.getDirectionType(),
+                            opening.getQuantity(),
+                            LifecycleState.CANCELLED,
+                            idempotencyKey,
+                            tags,
+                            record);
+                    return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
+                });
     }
 
     public AppendResult compensate(String correlationId,
@@ -246,37 +251,40 @@ public class FinanceLedger implements AutoCloseable {
         if (quantity.signum() < 0) {
             throw new FinanceLedgerException("compensation quantity must be non-negative magnitude");
         }
-        return underDomainLock(() -> {
-            MovementRecord opening = requireOpening(correlationId);
-            LifecycleState current = projection.lifecycleOf(correlationId);
-            if (current != LifecycleState.SETTLED) {
-                throw new FinanceLedgerException(
-                        "compensate requires SETTLED lifecycle, was " + current + " for " + correlationId);
-            }
-            CompensationRecord record = new CompensationRecord();
-            record.setCorrelationId(correlationId);
-            record.setAssetId(opening.getAssetId());
-            record.setAccountRef(opening.getAccountRef());
-            record.setDirectionType(directionType);
-            record.setQuantity(quantity);
-            record.setReason(reason);
-            record.setIdempotencyKey(idempotencyKey);
-            if (tags != null) {
-                record.setTags(tags);
-            }
-            AppendRequest appendRequest = new AppendRequest(
-                    AppendRequest.Kind.COMPENSATE,
-                    opening.getAssetId(),
-                    opening.getAccountRef(),
-                    correlationId,
-                    directionType,
-                    quantity,
-                    LifecycleState.SETTLED,
-                    idempotencyKey,
-                    tags,
-                    record);
-            return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
-        });
+        MovementRecord peek = requireOpening(correlationId);
+        return resourceLocks.call(
+                lockNames(peek.getAssetId(), peek.getAccountRef(), correlationId, idempotencyKey),
+                () -> {
+                    MovementRecord opening = requireOpening(correlationId);
+                    LifecycleState current = projection.lifecycleOf(correlationId);
+                    if (current != LifecycleState.SETTLED) {
+                        throw new FinanceLedgerException(
+                                "compensate requires SETTLED lifecycle, was " + current + " for " + correlationId);
+                    }
+                    CompensationRecord record = new CompensationRecord();
+                    record.setCorrelationId(correlationId);
+                    record.setAssetId(opening.getAssetId());
+                    record.setAccountRef(opening.getAccountRef());
+                    record.setDirectionType(directionType);
+                    record.setQuantity(quantity);
+                    record.setReason(reason);
+                    record.setIdempotencyKey(idempotencyKey);
+                    if (tags != null) {
+                        record.setTags(tags);
+                    }
+                    AppendRequest appendRequest = new AppendRequest(
+                            AppendRequest.Kind.COMPENSATE,
+                            opening.getAssetId(),
+                            opening.getAccountRef(),
+                            correlationId,
+                            directionType,
+                            quantity,
+                            LifecycleState.SETTLED,
+                            idempotencyKey,
+                            tags,
+                            record);
+                    return appendLocked(appendRequest, record, opening.getAssetId(), opening.getAccountRef());
+                });
     }
 
     public AppendResult attachTags(String correlationId, Long targetSequenceId, Map<String, String> tags) {
@@ -284,102 +292,118 @@ public class FinanceLedger implements AutoCloseable {
         if (tags.isEmpty()) {
             throw new FinanceLedgerException("tags must not be empty");
         }
-        return underDomainLock(() -> {
-            String assetId = null;
-            String accountRef = null;
-            String resolvedCorrelation = correlationId;
-            if (resolvedCorrelation != null) {
-                MovementRecord opening = projection.openingOf(resolvedCorrelation);
-                if (opening != null) {
-                    assetId = opening.getAssetId();
-                    accountRef = opening.getAccountRef();
+        String assetId = null;
+        String accountRef = null;
+        String resolvedCorrelation = correlationId;
+        if (resolvedCorrelation != null) {
+            MovementRecord opening = projection.openingOf(resolvedCorrelation);
+            if (opening != null) {
+                assetId = opening.getAssetId();
+                accountRef = opening.getAccountRef();
+            }
+        }
+        if (targetSequenceId != null) {
+            FinanceLedgerRecord existing = projection.getBySequence(targetSequenceId);
+            if (existing != null) {
+                assetId = existing.getAssetId();
+                accountRef = existing.getAccountRef();
+                if (resolvedCorrelation == null) {
+                    resolvedCorrelation = existing.getCorrelationId();
                 }
             }
-            if (targetSequenceId != null) {
-                FinanceLedgerRecord existing = projection.getBySequence(targetSequenceId);
-                if (existing != null) {
-                    assetId = existing.getAssetId();
-                    accountRef = existing.getAccountRef();
-                    if (resolvedCorrelation == null) {
-                        resolvedCorrelation = existing.getCorrelationId();
-                    }
-                }
-            }
-            TagAttachmentRecord record = new TagAttachmentRecord();
-            record.setCorrelationId(resolvedCorrelation);
-            record.setTargetSequenceId(targetSequenceId);
-            record.setAssetId(assetId);
-            record.setAccountRef(accountRef);
-            record.setTags(tags);
-            AppendRequest appendRequest = new AppendRequest(
-                    AppendRequest.Kind.TAG,
-                    assetId,
-                    accountRef,
-                    resolvedCorrelation,
-                    null,
-                    null,
-                    null,
-                    null,
-                    tags,
-                    record);
-            return appendLocked(appendRequest, record, assetId, accountRef);
-        });
+        }
+        final String finalAsset = assetId;
+        final String finalAccount = accountRef;
+        final String finalCorr = resolvedCorrelation;
+        return resourceLocks.call(
+                lockNames(finalAsset, finalAccount, finalCorr, null),
+                () -> {
+                    TagAttachmentRecord record = new TagAttachmentRecord();
+                    record.setCorrelationId(finalCorr);
+                    record.setTargetSequenceId(targetSequenceId);
+                    record.setAssetId(finalAsset);
+                    record.setAccountRef(finalAccount);
+                    record.setTags(tags);
+                    AppendRequest appendRequest = new AppendRequest(
+                            AppendRequest.Kind.TAG,
+                            finalAsset,
+                            finalAccount,
+                            finalCorr,
+                            null,
+                            null,
+                            null,
+                            null,
+                            tags,
+                            record);
+                    return appendLocked(appendRequest, record, finalAsset, finalAccount);
+                });
     }
 
     public AppendResult requestSnapshot(SnapshotRequest request) {
         Objects.requireNonNull(request, "request");
-        return underDomainLock(() -> {
-            long head = projection.getHeadSequenceId();
-            long asOf = request.getAsOfSequenceId() == null ? head : request.getAsOfSequenceId();
-            if (asOf > head) {
-                throw new FinanceLedgerException("asOfSequenceId " + asOf + " is beyond head " + head);
-            }
-            BalanceQuery query = BalanceQuery.builder()
-                    .assetId(request.getAssetId())
-                    .accountRef(request.getAccountRef())
-                    .scopeId(request.getScopeId())
-                    .summingLogic(request.getSummingLogic())
-                    .measureKeys(request.getMeasureKeys().toArray(new String[0]))
-                    .useSnapshots(false)
-                    .asOfSequenceId(asOf)
-                    .extraFilter(request.getExtraFilter())
-                    .build();
-            BalanceView view = deriveBalanceLocked(query);
+        return resourceLocks.call(
+                List.of(NamedResourceLocks.scope(request.getAssetId(), request.getAccountRef())),
+                () -> {
+                    long head = projection.getHeadSequenceId();
+                    long asOf = request.getAsOfSequenceId() == null ? head : request.getAsOfSequenceId();
+                    if (asOf > head) {
+                        throw new FinanceLedgerException("asOfSequenceId " + asOf + " is beyond head " + head);
+                    }
+                    BalanceQuery query = BalanceQuery.builder()
+                            .assetId(request.getAssetId())
+                            .accountRef(request.getAccountRef())
+                            .scopeId(request.getScopeId())
+                            .summingLogic(request.getSummingLogic())
+                            .measureKeys(request.getMeasureKeys().toArray(new String[0]))
+                            .useSnapshots(false)
+                            .asOfSequenceId(asOf)
+                            .extraFilter(request.getExtraFilter())
+                            .build();
+                    BalanceView view = deriveBalanceLocked(query);
 
-            BalanceSnapshotRecord record = new BalanceSnapshotRecord();
-            record.setAssetId(request.getAssetId());
-            record.setAccountRef(request.getAccountRef());
-            record.setScopeId(request.getScopeId());
-            record.setSummingLogicId(request.getSummingLogic().id());
-            record.setAsOfSequenceId(asOf);
-            record.setMeasures(view.getMeasures());
-            record.setCorrelationId("snapshot:" + request.getScopeId() + ":" + asOf);
+                    BalanceSnapshotRecord record = new BalanceSnapshotRecord();
+                    record.setAssetId(request.getAssetId());
+                    record.setAccountRef(request.getAccountRef());
+                    record.setScopeId(request.getScopeId());
+                    record.setSummingLogicId(request.getSummingLogic().id());
+                    record.setAsOfSequenceId(asOf);
+                    record.setMeasures(view.getMeasures());
+                    record.setCorrelationId("snapshot:" + request.getScopeId() + ":" + asOf);
 
-            // Snapshots skip condition hooks (they do not change positions).
-            long seq = ledger.write(record);
-            if (seq < 0) {
-                throw new FinanceLedgerException("ledger write rejected (stopped)");
-            }
-            projection.apply(record);
-            if (flushAfterAppend) {
-                ledger.flush();
-            }
-            return new AppendResult(seq, record.getCorrelationId(), false, record);
-        });
+                    // Snapshots skip condition hooks (they do not change positions).
+                    long seq = ledger.write(record);
+                    if (seq < 0) {
+                        throw new FinanceLedgerException("ledger write rejected (stopped)");
+                    }
+                    projection.apply(record);
+                    if (flushAfterAppend) {
+                        ledger.flush();
+                    }
+                    return new AppendResult(seq, record.getCorrelationId(), false, record);
+                });
     }
 
     public BalanceView balance(BalanceQuery query) {
         Objects.requireNonNull(query, "query");
-        return underDomainLock(() -> deriveBalanceLocked(query));
+        return resourceLocks.call(
+                List.of(NamedResourceLocks.scope(query.getAssetId(), query.getAccountRef())),
+                () -> deriveBalanceLocked(query));
     }
 
-    private <T> T underDomainLock(Supplier<T> action) {
-        domainLock.lock();
-        try {
-            return action.get();
-        } finally {
-            domainLock.unlock();
+    /** Lock names for a finance mutation: scope always; correlation/idem when present. */
+    private static List<String> lockNames(String assetId,
+                                          String accountRef,
+                                          String correlationId,
+                                          String idempotencyKey) {
+        List<String> names = new ArrayList<>(3);
+        names.add(NamedResourceLocks.scope(assetId, accountRef));
+        if (correlationId != null && !correlationId.isBlank()) {
+            names.add(NamedResourceLocks.correlation(correlationId));
         }
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            names.add(NamedResourceLocks.idempotency(idempotencyKey));
+        }
+        return names;
     }
 
     private AppendResult appendLocked(AppendRequest appendRequest,

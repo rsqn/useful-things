@@ -9,25 +9,25 @@ import tech.rsqn.useful.things.finance.ledger.model.StateTransitionRecord;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Rebuildable projection of correlationId → effective lifecycle and opening movement.
- * Not thread-safe on its own — {@link tech.rsqn.useful.things.finance.ledger.api.FinanceLedger}
- * accesses it only under the façade domain lock so concurrent callers remain correct.
+ * Backed by concurrent maps so reads are safe while {@link tech.rsqn.useful.things.finance.ledger.api.FinanceLedger}
+ * mutates under named per-resource locks.
  */
 public final class LifecycleProjection {
-    private final Map<String, LifecycleState> lifecycleByCorrelation = new HashMap<>();
-    private final Map<String, MovementRecord> openingByCorrelation = new HashMap<>();
-    private final Map<String, Long> idempotencyIndex = new HashMap<>();
-    private final Map<Long, FinanceLedgerRecord> bySequence = new HashMap<>();
-    private long headSequenceId = -1L;
+    private final ConcurrentHashMap<String, LifecycleState> lifecycleByCorrelation = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, MovementRecord> openingByCorrelation = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> idempotencyIndex = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, FinanceLedgerRecord> bySequence = new ConcurrentHashMap<>();
+    private final AtomicLong headSequenceId = new AtomicLong(-1L);
 
     public void apply(FinanceLedgerRecord record) {
         if (record.getSequenceId() != null) {
             bySequence.put(record.getSequenceId(), record);
-            if (record.getSequenceId() > headSequenceId) {
-                headSequenceId = record.getSequenceId();
-            }
+            headSequenceId.updateAndGet(prev -> Math.max(prev, record.getSequenceId()));
         }
         if (record.getIdempotencyKey() != null && !record.getIdempotencyKey().isBlank()) {
             idempotencyIndex.putIfAbsent(record.getIdempotencyKey(), record.getSequenceId());
@@ -64,7 +64,7 @@ public final class LifecycleProjection {
     }
 
     public long getHeadSequenceId() {
-        return headSequenceId;
+        return headSequenceId.get();
     }
 
     public Map<String, LifecycleState> snapshotLifecycles() {

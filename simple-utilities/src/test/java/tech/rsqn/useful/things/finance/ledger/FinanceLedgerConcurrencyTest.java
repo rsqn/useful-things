@@ -315,4 +315,49 @@ public class FinanceLedgerConcurrencyTest extends FinanceLedgerTestBase {
         Assert.assertEquals(seqs.size(), 1);
         Assert.assertEquals(dupFlags, threads - 1);
     }
+
+    @Test
+    public void concurrentWritesOnDistinctAccounts_bothSucceed() throws Exception {
+        // Fine-grained scope locks: distinct account×asset scopes must not block each other incorrectly.
+        finance.flushAfterAppend(false);
+        finance.defaultConditionSumming(AvailableCashLike.inOutCash("cash/v1"));
+        finance.addCondition(new SufficientFundsCondition(Set.of("OUT")));
+
+        finance.recordMovement(MovementRequest.create()
+                .assetId("USD").accountRef("A").correlationId("seed-A")
+                .directionType("IN").quantity(new BigDecimal("100")).settled());
+        finance.recordMovement(MovementRequest.create()
+                .assetId("USD").accountRef("B").correlationId("seed-B")
+                .directionType("IN").quantity(new BigDecimal("100")).settled());
+
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        Future<AppendResult> a = pool.submit(() -> {
+            start.await();
+            return finance.recordMovement(MovementRequest.create()
+                    .assetId("USD").accountRef("A").correlationId("spend-A")
+                    .directionType("OUT").quantity(new BigDecimal("60")).settled());
+        });
+        Future<AppendResult> b = pool.submit(() -> {
+            start.await();
+            return finance.recordMovement(MovementRequest.create()
+                    .assetId("USD").accountRef("B").correlationId("spend-B")
+                    .directionType("OUT").quantity(new BigDecimal("60")).settled());
+        });
+        start.countDown();
+        Assert.assertTrue(a.get(30, TimeUnit.SECONDS).getSequenceId() > 0);
+        Assert.assertTrue(b.get(30, TimeUnit.SECONDS).getSequenceId() > 0);
+        pool.shutdown();
+
+        Assert.assertEquals(finance.balance(BalanceQuery.builder()
+                .assetId("USD").accountRef("A")
+                .summingLogic(AvailableCashLike.inOutCash("cash/v1"))
+                .measureKeys(MeasureKeys.SETTLED).build())
+                .get(MeasureKeys.SETTLED).compareTo(new BigDecimal("40")), 0);
+        Assert.assertEquals(finance.balance(BalanceQuery.builder()
+                .assetId("USD").accountRef("B")
+                .summingLogic(AvailableCashLike.inOutCash("cash/v1"))
+                .measureKeys(MeasureKeys.SETTLED).build())
+                .get(MeasureKeys.SETTLED).compareTo(new BigDecimal("40")), 0);
+    }
 }

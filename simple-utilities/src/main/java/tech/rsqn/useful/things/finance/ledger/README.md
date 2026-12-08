@@ -4,4 +4,14 @@ Append-only finance layer on `tech.rsqn.useful.things.ledger`. Balances are deri
 
 ## Concurrency
 
-Concurrent callers are **in scope**, consistent with the core ledger write API. The façade serializes domain operations (append + lifecycle/idempotency projection + optional condition check) so concurrent movements, settles, cancels, compensations, and balance reads stay correct. See `FinanceLedgerConcurrencyTest`.
+Concurrent callers are **in scope**, consistent with the core ledger write API.
+
+Locking uses **named per-resource locks** (`NamedResourceLocks`), not a single global domain lock:
+
+| Key pattern | Resource |
+|-------------|----------|
+| `scope:{assetId}\|{accountRef}` | account × asset bookkeeping scope |
+| `corr:{correlationId}` | logical transaction |
+| `idem:{idempotencyKey}` | stream-wide idempotency key |
+
+Locks for an operation are acquired in **lexicographic name order**. See `FinanceLedgerConcurrencyTest`.
