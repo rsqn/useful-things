@@ -14,4 +14,6 @@ Locking uses **named per-resource locks** (`NamedResourceLocks`), not a single g
 | `corr:{correlationId}` | logical transaction |
 | `idem:{idempotencyKey}` | stream-wide idempotency key |
 
-Locks for an operation are acquired in **lexicographic name order**. See `FinanceLedgerConcurrencyTest`.
+Locks for an operation are acquired in **lexicographic name order**.
+
+Tests: `NamedResourceLocksTest`, `FinanceLedgerNamedLockTest` (assert exact keys / order via acquisition observer), and `FinanceLedgerConcurrencyTest`.

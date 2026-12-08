@@ -112,6 +112,13 @@ public class FinanceLedger implements AutoCloseable {
         return ledger;
     }
 
+    /**
+     * Named per-resource locks used by this façade. Exposed for tests and diagnostics.
+     */
+    public NamedResourceLocks resourceLocks() {
+        return resourceLocks;
+    }
+
     public LifecycleState lifecycleOf(String correlationId) {
         return projection.lifecycleOf(correlationId);
     }
