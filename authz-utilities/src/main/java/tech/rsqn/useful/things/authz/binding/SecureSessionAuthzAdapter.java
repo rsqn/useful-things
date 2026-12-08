@@ -4,7 +4,7 @@ import tech.rsqn.useful.things.authz.context.AuthzContext;
 import tech.rsqn.useful.things.authz.context.AuthzContextFactory;
 import tech.rsqn.useful.things.authz.context.AuthenticationStrength;
 import tech.rsqn.useful.things.authz.context.DefaultAuthzContextFactory;
-import tech.rsqn.useful.things.authz.context.Grant;
+import tech.rsqn.useful.things.authz.context.Entitlement;
 import tech.rsqn.useful.things.authz.context.SecurityAttributes;
 import tech.rsqn.useful.things.authz.context.SimpleSecurityAttributes;
 import tech.rsqn.useful.things.authz.models.Identity;
@@ -25,7 +25,7 @@ import java.util.function.Function;
 public class SecureSessionAuthzAdapter {
 
     private AuthzContextFactory authzContextFactory = new DefaultAuthzContextFactory();
-    private Function<Identity, Collection<Grant>> grantResolver = id -> Collections.emptyList();
+    private Function<Identity, Collection<Entitlement>> entitlementResolver = id -> Collections.emptyList();
     private AuthenticationStrength authenticatedStrength = AuthenticationStrength.SESSION_RESUME;
 
     public void setAuthzContextFactory(AuthzContextFactory authzContextFactory) {
@@ -36,12 +36,12 @@ public class SecureSessionAuthzAdapter {
         return authzContextFactory;
     }
 
-    public void setGrantResolver(Function<Identity, Collection<Grant>> grantResolver) {
-        this.grantResolver = grantResolver == null ? id -> Collections.emptyList() : grantResolver;
+    public void setEntitlementResolver(Function<Identity, Collection<Entitlement>> entitlementResolver) {
+        this.entitlementResolver = entitlementResolver == null ? id -> Collections.emptyList() : entitlementResolver;
     }
 
-    public Function<Identity, Collection<Grant>> getGrantResolver() {
-        return grantResolver;
+    public Function<Identity, Collection<Entitlement>> getEntitlementResolver() {
+        return entitlementResolver;
     }
 
     public void setAuthenticatedStrength(AuthenticationStrength authenticatedStrength) {
@@ -71,16 +71,16 @@ public class SecureSessionAuthzAdapter {
         if (identity == null || identity.getUid() == null || identity.getUid().isBlank()) {
             return authzContextFactory.anonymous();
         }
-        Collection<Grant> grants = grantResolver.apply(identity);
-        if (grants == null) {
-            grants = List.of();
+        Collection<Entitlement> entitlements = entitlementResolver.apply(identity);
+        if (entitlements == null) {
+            entitlements = List.of();
         }
         return authzContextFactory.authenticated(
                 identity,
                 List.of(),
                 authenticatedStrength,
                 toSecurityAttributes(session),
-                grants);
+                entitlements);
     }
 
     private static SecurityAttributes toSecurityAttributes(SecureSession session) {

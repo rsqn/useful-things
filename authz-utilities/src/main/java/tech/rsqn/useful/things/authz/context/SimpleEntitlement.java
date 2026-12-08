@@ -7,36 +7,36 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Immutable {@link Grant} implementation.
+ * Immutable {@link Entitlement} implementation.
  */
-public final class SimpleGrant implements Grant {
+public final class SimpleEntitlement implements Entitlement {
 
     private final String name;
-    private final GrantKind kind;
+    private final EntitlementKind kind;
     private final String resource;
-    private final Identity grantedBy;
+    private final Identity issuedBy;
     private final Instant validFrom;
     private final Instant validTo;
 
-    private SimpleGrant(Builder builder) {
+    private SimpleEntitlement(Builder builder) {
         this.name = Objects.requireNonNull(builder.name, "name");
         this.kind = Objects.requireNonNull(builder.kind, "kind");
         this.resource = builder.resource;
-        this.grantedBy = builder.grantedBy;
+        this.issuedBy = builder.issuedBy;
         this.validFrom = builder.validFrom;
         this.validTo = builder.validTo;
     }
 
-    public static Builder builder(String name, GrantKind kind) {
+    public static Builder builder(String name, EntitlementKind kind) {
         return new Builder(name, kind);
     }
 
-    public static SimpleGrant permission(String name) {
-        return builder(name, GrantKind.PERMISSION).build();
+    public static SimpleEntitlement permission(String name) {
+        return builder(name, EntitlementKind.PERMISSION).build();
     }
 
-    public static SimpleGrant temporary(String name, Instant validTo) {
-        return builder(name, GrantKind.TEMPORARY).validTo(validTo).build();
+    public static SimpleEntitlement temporary(String name, Instant validTo) {
+        return builder(name, EntitlementKind.TEMPORARY).validTo(validTo).build();
     }
 
     @Override
@@ -45,7 +45,7 @@ public final class SimpleGrant implements Grant {
     }
 
     @Override
-    public GrantKind getKind() {
+    public EntitlementKind getKind() {
         return kind;
     }
 
@@ -55,8 +55,8 @@ public final class SimpleGrant implements Grant {
     }
 
     @Override
-    public Optional<Identity> getGrantedBy() {
-        return Optional.ofNullable(grantedBy);
+    public Optional<Identity> getIssuedBy() {
+        return Optional.ofNullable(issuedBy);
     }
 
     @Override
@@ -71,13 +71,13 @@ public final class SimpleGrant implements Grant {
 
     public static final class Builder {
         private final String name;
-        private final GrantKind kind;
+        private final EntitlementKind kind;
         private String resource;
-        private Identity grantedBy;
+        private Identity issuedBy;
         private Instant validFrom;
         private Instant validTo;
 
-        private Builder(String name, GrantKind kind) {
+        private Builder(String name, EntitlementKind kind) {
             this.name = name;
             this.kind = kind;
         }
@@ -87,8 +87,8 @@ public final class SimpleGrant implements Grant {
             return this;
         }
 
-        public Builder grantedBy(Identity grantedBy) {
-            this.grantedBy = grantedBy;
+        public Builder issuedBy(Identity issuedBy) {
+            this.issuedBy = issuedBy;
             return this;
         }
 
@@ -102,8 +102,8 @@ public final class SimpleGrant implements Grant {
             return this;
         }
 
-        public SimpleGrant build() {
-            return new SimpleGrant(this);
+        public SimpleEntitlement build() {
+            return new SimpleEntitlement(this);
         }
     }
 }

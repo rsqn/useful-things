@@ -19,16 +19,16 @@ public interface AuthzContextFactory {
             Collection<Credential> credentialsUsedAtLogin,
             AuthenticationStrength strength,
             SecurityAttributes attributes,
-            Collection<Grant> grants);
+            Collection<Entitlement> entitlements);
 
     /**
      * Child context for act-on-behalf-of: full new instance with {@code parent} linked.
      * Does not bind; {@link AuthzContext#actOnBehalfOf} binds.
      */
-    AuthzContext onBehalfOf(AuthzContext parent, Identity target, Collection<Grant> targetGrants);
+    AuthzContext onBehalfOf(AuthzContext parent, Identity target, Collection<Entitlement> targetEntitlements);
 
     /**
-     * Resolve / load grants for {@code target} and build a child context.
+     * Resolve / load entitlements for {@code target} and build a child context.
      * Default policy: parent must hold {@code act-on-behalf/<uid>} or {@code act-on-behalf/*}.
      */
     AuthzContext resolveOnBehalfOf(AuthzContext parent, Identity target);

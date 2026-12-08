@@ -11,7 +11,7 @@ public class Token implements Serializable {
     private static final long serialVersionUID = 3713783499189656756L;
     private Identity identity;
     private String code;
-    private String grantedBy;
+    private String issuedBy;
     private String tokenScope;
     private String resourceScope;
     private String resource;
@@ -86,12 +86,12 @@ public class Token implements Serializable {
         this.code = code;
     }
 
-    public String getGrantedBy() {
-        return grantedBy;
+    public String getIssuedBy() {
+        return issuedBy;
     }
 
-    public void setGrantedBy(String grantedBy) {
-        this.grantedBy = grantedBy;
+    public void setIssuedBy(String issuedBy) {
+        this.issuedBy = issuedBy;
     }
 
     public String getResourceScope() {

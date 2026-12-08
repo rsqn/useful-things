@@ -11,11 +11,11 @@ import java.util.Objects;
 import java.util.function.Function;
 
 /**
- * Default {@link AuthzContextFactory}. Optional grant resolver supplies target grants
- * for {@link #resolveOnBehalfOf}; otherwise an empty grant set is used after policy check.
+ * Default {@link AuthzContextFactory}. Optional entitlement resolver supplies target entitlements
+ * for {@link #resolveOnBehalfOf}; otherwise an empty entitlement set is used after policy check.
  *
- * <p>Default resolver returns empty grants — callers that need delegate permissions must
- * configure a real resolver (or pass grants on a pre-built child). Empty grants plus the
+ * <p>Default resolver returns empty entitlements — callers that need delegate permissions must
+ * configure a real resolver (or pass entitlements on a pre-built child). Empty entitlements plus the
  * default {@link ParentPermissionLookup#EFFECTIVE_ONLY} check means the delegate does
  * <em>not</em> silently inherit parent privileges.
  */
@@ -24,27 +24,27 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
     public static final String ACT_ON_BEHALF_SCOPE = "act-on-behalf";
     public static final String ESCALATE_PERMISSION = "privilege:escalate";
 
-    private final Function<Identity, Collection<Grant>> grantResolver;
+    private final Function<Identity, Collection<Entitlement>> entitlementResolver;
 
     public DefaultAuthzContextFactory() {
         this(id -> Collections.emptyList());
     }
 
-    public DefaultAuthzContextFactory(Function<Identity, Collection<Grant>> grantResolver) {
-        this.grantResolver = Objects.requireNonNull(grantResolver, "grantResolver");
+    public DefaultAuthzContextFactory(Function<Identity, Collection<Entitlement>> entitlementResolver) {
+        this.entitlementResolver = Objects.requireNonNull(entitlementResolver, "entitlementResolver");
     }
 
     /**
-     * Convenience factory with a fixed uid → grants map for tests.
+     * Convenience factory with a fixed uid → entitlements map for tests.
      */
-    public static DefaultAuthzContextFactory withGrantsByUid(Map<String, Collection<Grant>> byUid) {
-        Map<String, Collection<Grant>> copy = new HashMap<>(byUid);
+    public static DefaultAuthzContextFactory withEntitlementsByUid(Map<String, Collection<Entitlement>> byUid) {
+        Map<String, Collection<Entitlement>> copy = new HashMap<>(byUid);
         return new DefaultAuthzContextFactory(identity -> {
             if (identity == null || identity.getUid() == null) {
                 return Collections.emptyList();
             }
-            Collection<Grant> grants = copy.get(identity.getUid());
-            return grants == null ? Collections.emptyList() : grants;
+            Collection<Entitlement> entitlements = copy.get(identity.getUid());
+            return entitlements == null ? Collections.emptyList() : entitlements;
         });
     }
 
@@ -81,7 +81,7 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
             Collection<Credential> credentialsUsedAtLogin,
             AuthenticationStrength strength,
             SecurityAttributes attributes,
-            Collection<Grant> grants) {
+            Collection<Entitlement> entitlements) {
         Objects.requireNonNull(identity, "identity");
         Objects.requireNonNull(strength, "strength");
         return DefaultAuthzContext.builder()
@@ -90,12 +90,12 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
                 .credentialsUsedAtLogin(credentialsUsedAtLogin)
                 .authenticationStrength(strength)
                 .securityAttributes(attributes)
-                .grants(grants)
+                .entitlements(entitlements)
                 .build();
     }
 
     @Override
-    public AuthzContext onBehalfOf(AuthzContext parent, Identity target, Collection<Grant> targetGrants) {
+    public AuthzContext onBehalfOf(AuthzContext parent, Identity target, Collection<Entitlement> targetEntitlements) {
         Objects.requireNonNull(parent, "parent");
         Objects.requireNonNull(target, "target");
         return DefaultAuthzContext.builder()
@@ -103,7 +103,7 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
                 .authenticated(true)
                 .authenticationStrength(AuthenticationStrength.NONE)
                 .securityAttributes(SimpleSecurityAttributes.empty())
-                .grants(targetGrants)
+                .entitlements(targetEntitlements)
                 .parent(parent)
                 .build();
     }
@@ -111,7 +111,7 @@ public final class DefaultAuthzContextFactory implements AuthzContextFactory {
     @Override
     public AuthzContext resolveOnBehalfOf(AuthzContext parent, Identity target) {
         requireActOnBehalfPermission(parent, target);
-        Collection<Grant> grants = grantResolver.apply(target);
-        return onBehalfOf(parent, target, grants);
+        Collection<Entitlement> entitlements = entitlementResolver.apply(target);
+        return onBehalfOf(parent, target, entitlements);
     }
 }

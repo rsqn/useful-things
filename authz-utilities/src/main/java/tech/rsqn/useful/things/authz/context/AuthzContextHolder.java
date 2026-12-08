@@ -103,16 +103,16 @@ final class AuthzContextHolder {
         return wrap(child, action);
     }
 
-    static void withTemporaryPrivileges(Collection<Grant> grants, Duration ttl, Runnable action) {
+    static void withTemporaryPrivileges(Collection<Entitlement> entitlements, Duration ttl, Runnable action) {
         Objects.requireNonNull(action, "action");
-        AuthzContext child = prepareTemporaryChild(grants, ttl);
+        AuthzContext child = prepareTemporaryChild(entitlements, ttl);
         wrap(child, action);
     }
 
-    static <T> T withTemporaryPrivileges(Collection<Grant> grants, Duration ttl, Callable<T> action)
+    static <T> T withTemporaryPrivileges(Collection<Entitlement> entitlements, Duration ttl, Callable<T> action)
             throws Exception {
         Objects.requireNonNull(action, "action");
-        AuthzContext child = prepareTemporaryChild(grants, ttl);
+        AuthzContext child = prepareTemporaryChild(entitlements, ttl);
         return wrap(child, action);
     }
 
@@ -155,15 +155,15 @@ final class AuthzContextHolder {
                 && onBehalfOf.getParentContext().filter(p -> p == parent).isPresent()) {
             child = onBehalfOf;
         } else {
-            child = factory.onBehalfOf(parent, target, onBehalfOf.getGrants());
+            child = factory.onBehalfOf(parent, target, onBehalfOf.getEntitlements());
         }
         enforceDepth(child);
         enforceOptionalActOnBehalfTtl(child);
         return child;
     }
 
-    private static AuthzContext prepareTemporaryChild(Collection<Grant> grants, Duration ttl) {
-        Objects.requireNonNull(grants, "grants");
+    private static AuthzContext prepareTemporaryChild(Collection<Entitlement> entitlements, Duration ttl) {
+        Objects.requireNonNull(entitlements, "entitlements");
         Objects.requireNonNull(ttl, "ttl");
         if (ttl.isZero() || ttl.isNegative()) {
             throw new AuthzException("temporary privilege TTL must be positive");
@@ -182,7 +182,7 @@ final class AuthzContextHolder {
             throw new AuthzException("withTemporaryPrivileges requires DefaultAuthzContext");
         }
         Instant validTo = defaultCurrent.getClock().instant().plus(ttl);
-        DefaultAuthzContext child = defaultCurrent.withTemporaryGrants(grants, validTo);
+        DefaultAuthzContext child = defaultCurrent.withTemporaryEntitlements(entitlements, validTo);
         enforceDepth(child);
         return child;
     }

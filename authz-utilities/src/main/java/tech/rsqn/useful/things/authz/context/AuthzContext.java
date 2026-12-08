@@ -82,17 +82,17 @@ public interface AuthzContext {
     }
 
     /**
-     * Inject short-lived grants onto a <em>new</em> child context (same Identity,
+     * Inject short-lived entitlements onto a <em>new</em> child context (same Identity,
      * parent = current), bind it for {@code action}, restore on exit.
      * Requires escalate privilege on the current context; TTL required.
      */
-    static void withTemporaryPrivileges(Collection<Grant> grants, Duration ttl, Runnable action) {
-        AuthzContextHolder.withTemporaryPrivileges(grants, ttl, action);
+    static void withTemporaryPrivileges(Collection<Entitlement> entitlements, Duration ttl, Runnable action) {
+        AuthzContextHolder.withTemporaryPrivileges(entitlements, ttl, action);
     }
 
-    static <T> T withTemporaryPrivileges(Collection<Grant> grants, Duration ttl, Callable<T> action)
+    static <T> T withTemporaryPrivileges(Collection<Entitlement> entitlements, Duration ttl, Callable<T> action)
             throws Exception {
-        return AuthzContextHolder.withTemporaryPrivileges(grants, ttl, action);
+        return AuthzContextHolder.withTemporaryPrivileges(entitlements, ttl, action);
     }
 
     // ---- identity / authentication ----
@@ -130,7 +130,7 @@ public interface AuthzContext {
      */
     AuthzContext getRootContext();
 
-    // ---- permissions / grants (CHECK) ----
+    // ---- permissions / entitlements (CHECK) ----
 
     /**
      * Primary check API. {@code permission} is typically {@code "scope/id"}
@@ -157,14 +157,14 @@ public interface AuthzContext {
     boolean hasAnyPermission(String... permissions);
 
     /**
-     * Effective grants held by <em>this</em> context’s Identity
+     * Effective entitlements held by <em>this</em> context’s Identity
      * (persistent + claims + short-term on this context). Does not flatten parents.
      */
-    Collection<Grant> getGrants();
+    Collection<Entitlement> getEntitlements();
 
     /**
-     * Lower-level grant name check on <em>this</em> context only (no parent walk,
-     * no scope wildcard expansion beyond Grant metadata). Prefer {@link #hasPermission}.
+     * Lower-level entitlement name check on <em>this</em> context only (no parent walk,
+     * no scope wildcard expansion beyond Entitlement metadata). Prefer {@link #hasPermission}.
      */
-    boolean hasGrant(String grantName);
+    boolean hasEntitlement(String entitlementName);
 }

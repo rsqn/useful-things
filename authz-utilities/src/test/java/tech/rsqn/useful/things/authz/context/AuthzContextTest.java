@@ -43,7 +43,7 @@ public class AuthzContextTest {
 
     @Test
     public void bindClearRestoreAmbient() {
-        AuthzContext alice = authenticated("alice", SimpleGrant.permission("accounts/1"));
+        AuthzContext alice = authenticated("alice", SimpleEntitlement.permission("accounts/1"));
         AuthzContext.bind(alice);
         Assert.assertEquals(AuthzContext.obtain().getIdentity().get().getUid(), "alice");
         AuthzContext.clear();
@@ -52,8 +52,8 @@ public class AuthzContextTest {
 
     @Test
     public void wrapRestoresPreviousOnSuccessAndException() {
-        AuthzContext alice = authenticated("alice", SimpleGrant.permission("accounts/1"));
-        AuthzContext bob = authenticated("bob", SimpleGrant.permission("accounts/2"));
+        AuthzContext alice = authenticated("alice", SimpleEntitlement.permission("accounts/1"));
+        AuthzContext bob = authenticated("bob", SimpleEntitlement.permission("accounts/2"));
         AuthzContext.bind(alice);
 
         AuthzContext.wrap(bob, () ->
@@ -75,8 +75,8 @@ public class AuthzContextTest {
     public void exactPermissionAndInScopeWildcard() {
         AuthzContext ctx = authenticated(
                 "alice",
-                SimpleGrant.permission("accounts/1234"),
-                SimpleGrant.permission("orders/*"));
+                SimpleEntitlement.permission("accounts/1234"),
+                SimpleEntitlement.permission("orders/*"));
 
         Assert.assertTrue(ctx.hasPermission("accounts/1234"));
         Assert.assertFalse(ctx.hasPermission("accounts/9999"));
@@ -89,7 +89,7 @@ public class AuthzContextTest {
 
     @Test
     public void bareScopeDoesNotImplyChildren() {
-        AuthzContext ctx = authenticated("alice", SimpleGrant.permission("accounts"));
+        AuthzContext ctx = authenticated("alice", SimpleEntitlement.permission("accounts"));
         Assert.assertTrue(ctx.hasPermission("accounts"));
         Assert.assertFalse(ctx.hasPermission("accounts/1234"));
         Assert.assertFalse(ctx.hasPermission("accounts/*"));
@@ -97,15 +97,15 @@ public class AuthzContextTest {
 
     @Test(expectedExceptions = AuthzException.class)
     public void rejectsMultiSlashPermission() {
-        AuthzContext ctx = authenticated("alice", SimpleGrant.permission("accounts/1"));
+        AuthzContext ctx = authenticated("alice", SimpleEntitlement.permission("accounts/1"));
         ctx.hasPermission("a/b/c");
     }
 
     @Test
     public void parentPermissionWalkPolicies() {
-        AuthzContext root = authenticated("root", SimpleGrant.permission("accounts/*"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("accounts/*"));
         AuthzContext child = factory.onBehalfOf(
-                root, identity("child"), List.of(SimpleGrant.permission("orders/1")));
+                root, identity("child"), List.of(SimpleEntitlement.permission("orders/1")));
 
         Assert.assertTrue(child.hasPermission("orders/1"));
         // Safe default: EFFECTIVE_ONLY — parent privileges do not leak into delegate checks.
@@ -118,7 +118,7 @@ public class AuthzContextTest {
                 "accounts/99", ParentPermissionLookup.PARENT_ONLY));
         Assert.assertFalse(child.hasPermission(
                 "orders/1", ParentPermissionLookup.PARENT_ONLY));
-        Assert.assertFalse(child.getGrants().stream()
+        Assert.assertFalse(child.getEntitlements().stream()
                 .anyMatch(g -> g.getName().startsWith("accounts")));
     }
 
@@ -126,8 +126,8 @@ public class AuthzContextTest {
     public void defaultHasPermissionDoesNotInheritParentPrivileges() {
         AuthzContext root = authenticated(
                 "root",
-                SimpleGrant.permission("act-on-behalf/*"),
-                SimpleGrant.permission("accounts/*"));
+                SimpleEntitlement.permission("act-on-behalf/*"),
+                SimpleEntitlement.permission("accounts/*"));
         AuthzContext.bind(root);
 
         AuthzContext.actOnBehalfOf(identity("bob"), () -> {
@@ -142,8 +142,8 @@ public class AuthzContextTest {
     public void nLevelActOnBehalfOfChain() throws Exception {
         AuthzContext root = authenticated(
                 "root",
-                SimpleGrant.permission("act-on-behalf/*"),
-                SimpleGrant.permission("audit/read"));
+                SimpleEntitlement.permission("act-on-behalf/*"),
+                SimpleEntitlement.permission("audit/read"));
         AuthzContext.bind(root);
 
         AtomicReference<String> deepest = new AtomicReference<>();
@@ -193,7 +193,7 @@ public class AuthzContextTest {
 
     @Test
     public void actOnBehalfOfRestoresOnException() {
-        AuthzContext root = authenticated("root", SimpleGrant.permission("act-on-behalf/*"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("act-on-behalf/*"));
         AuthzContext.bind(root);
 
         try {
@@ -214,15 +214,15 @@ public class AuthzContextTest {
     public void actOnBehalfOfContextOverloadLinksParent() {
         AuthzContext root = authenticated(
                 "root",
-                SimpleGrant.permission("act-on-behalf/bob"),
-                SimpleGrant.permission("accounts/*"));
+                SimpleEntitlement.permission("act-on-behalf/bob"),
+                SimpleEntitlement.permission("accounts/*"));
         AuthzContext.bind(root);
 
         AuthzContext template = DefaultAuthzContext.builder()
                 .identity(identity("bob"))
                 .authenticated(true)
                 .authenticationStrength(AuthenticationStrength.PASSWORD)
-                .grants(List.of(SimpleGrant.permission("orders/9")))
+                .entitlements(List.of(SimpleEntitlement.permission("orders/9")))
                 .build();
 
         AuthzContext.actOnBehalfOf(template, () -> {
@@ -240,14 +240,14 @@ public class AuthzContextTest {
 
     @Test(expectedExceptions = AuthzException.class)
     public void actOnBehalfOfContextOverloadEnforcesPolicy() {
-        AuthzContext root = authenticated("root", SimpleGrant.permission("accounts/*"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("accounts/*"));
         AuthzContext.bind(root);
 
         AuthzContext template = DefaultAuthzContext.builder()
                 .identity(identity("bob"))
                 .authenticated(true)
                 .authenticationStrength(AuthenticationStrength.PASSWORD)
-                .grants(List.of(SimpleGrant.permission("orders/9")))
+                .entitlements(List.of(SimpleEntitlement.permission("orders/9")))
                 .build();
 
         AuthzContext.actOnBehalfOf(template, () -> {
@@ -262,7 +262,7 @@ public class AuthzContextTest {
 
     @Test(expectedExceptions = AuthzException.class)
     public void actOnBehalfOfWithoutPermissionFails() {
-        AuthzContext root = authenticated("root", SimpleGrant.permission("accounts/1"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("accounts/1"));
         AuthzContext.bind(root);
         AuthzContext.actOnBehalfOf(identity("x"), () -> {
         });
@@ -271,7 +271,7 @@ public class AuthzContextTest {
     @Test(expectedExceptions = AuthzException.class)
     public void chainDepthCapFailsFast() {
         AuthzContextHolder.setMaxChainDepth(2);
-        AuthzContext root = authenticated("root", SimpleGrant.permission("act-on-behalf/*"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("act-on-behalf/*"));
         AuthzContext.bind(root);
 
         AuthzContext.actOnBehalfOf(identity("l1"), () ->
@@ -281,17 +281,17 @@ public class AuthzContextTest {
     }
 
     @Test
-    public void withTemporaryPrivilegesAddsGrantsAndRestores() {
+    public void withTemporaryPrivilegesAddsEntitlementsAndRestores() {
         AuthzContext root = authenticated(
                 "root",
-                SimpleGrant.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION),
-                SimpleGrant.permission("accounts/1"));
+                SimpleEntitlement.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION),
+                SimpleEntitlement.permission("accounts/1"));
         AuthzContext.bind(root);
 
         Assert.assertFalse(AuthzContext.obtain().hasPermission("orders/99"));
 
         AuthzContext.withTemporaryPrivileges(
-                List.of(SimpleGrant.permission("orders/99")),
+                List.of(SimpleEntitlement.permission("orders/99")),
                 Duration.ofMinutes(1),
                 () -> {
                     AuthzContext cur = AuthzContext.obtain();
@@ -309,12 +309,12 @@ public class AuthzContextTest {
     public void withTemporaryPrivilegesRestoresOnException() {
         AuthzContext root = authenticated(
                 "root",
-                SimpleGrant.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION));
+                SimpleEntitlement.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION));
         AuthzContext.bind(root);
 
         try {
             AuthzContext.withTemporaryPrivileges(
-                    List.of(SimpleGrant.permission("orders/1")),
+                    List.of(SimpleEntitlement.permission("orders/1")),
                     Duration.ofSeconds(30),
                     (Runnable) () -> {
                         throw new IllegalArgumentException("nope");
@@ -329,10 +329,10 @@ public class AuthzContextTest {
 
     @Test(expectedExceptions = AuthzException.class)
     public void temporaryPrivilegesRequireEscalate() {
-        AuthzContext root = authenticated("root", SimpleGrant.permission("accounts/1"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("accounts/1"));
         AuthzContext.bind(root);
         AuthzContext.withTemporaryPrivileges(
-                List.of(SimpleGrant.permission("x/1")), Duration.ofSeconds(1), () -> {
+                List.of(SimpleEntitlement.permission("x/1")), Duration.ofSeconds(1), () -> {
                 });
     }
 
@@ -340,10 +340,10 @@ public class AuthzContextTest {
     public void temporaryPrivilegesRequirePositiveTtl() {
         AuthzContext root = authenticated(
                 "root",
-                SimpleGrant.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION));
+                SimpleEntitlement.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION));
         AuthzContext.bind(root);
         AuthzContext.withTemporaryPrivileges(
-                List.of(SimpleGrant.permission("x/1")), Duration.ZERO, () -> {
+                List.of(SimpleEntitlement.permission("x/1")), Duration.ZERO, () -> {
                 });
     }
 
@@ -351,8 +351,8 @@ public class AuthzContextTest {
     public void hasAllAndAnyPermissions() {
         AuthzContext ctx = authenticated(
                 "alice",
-                SimpleGrant.permission("a/1"),
-                SimpleGrant.permission("b/*"));
+                SimpleEntitlement.permission("a/1"),
+                SimpleEntitlement.permission("b/*"));
         Assert.assertTrue(ctx.hasAllPermissions("a/1", "b/2"));
         Assert.assertFalse(ctx.hasAllPermissions("a/1", "c/1"));
         Assert.assertTrue(ctx.hasAnyPermission("c/1", "b/9"));
@@ -360,12 +360,12 @@ public class AuthzContextTest {
     }
 
     @Test
-    public void identityResolverUsesConfiguredGrants() throws Exception {
-        factory = DefaultAuthzContextFactory.withGrantsByUid(Map.of(
-                "bob", List.of(SimpleGrant.permission("vault/7"))));
+    public void identityResolverUsesConfiguredEntitlements() throws Exception {
+        factory = DefaultAuthzContextFactory.withEntitlementsByUid(Map.of(
+                "bob", List.of(SimpleEntitlement.permission("vault/7"))));
         AuthzContextHolder.setFactory(factory);
 
-        AuthzContext root = authenticated("root", SimpleGrant.permission("act-on-behalf/bob"));
+        AuthzContext root = authenticated("root", SimpleEntitlement.permission("act-on-behalf/bob"));
         AuthzContext.bind(root);
 
         String uid = AuthzContext.actOnBehalfOf(identity("bob"), () -> {
@@ -384,14 +384,14 @@ public class AuthzContextTest {
                 .identity(identity("root"))
                 .authenticated(true)
                 .authenticationStrength(AuthenticationStrength.PASSWORD)
-                .grants(List.of(
-                        SimpleGrant.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION)))
+                .entitlements(List.of(
+                        SimpleEntitlement.permission(DefaultAuthzContextFactory.ESCALATE_PERMISSION)))
                 .clock(fixed)
                 .build();
         AuthzContext.bind(root);
 
         AuthzContext.withTemporaryPrivileges(
-                List.of(SimpleGrant.permission("orders/1")),
+                List.of(SimpleEntitlement.permission("orders/1")),
                 Duration.ofMinutes(2),
                 () -> {
                     DefaultAuthzContext cur = (DefaultAuthzContext) AuthzContext.obtain();
@@ -411,7 +411,7 @@ public class AuthzContextTest {
                 .identity(identity("root"))
                 .authenticated(true)
                 .authenticationStrength(AuthenticationStrength.PASSWORD)
-                .grants(List.of(SimpleGrant.permission("act-on-behalf/bob")))
+                .entitlements(List.of(SimpleEntitlement.permission("act-on-behalf/bob")))
                 .clock(fixed)
                 .build();
         AuthzContext.bind(root);
@@ -420,7 +420,7 @@ public class AuthzContextTest {
                 .identity(identity("bob"))
                 .authenticated(true)
                 .authenticationStrength(AuthenticationStrength.PASSWORD)
-                .grants(List.of())
+                .entitlements(List.of())
                 .validTo(fixedNow.minusSeconds(1))
                 .clock(fixed)
                 .build();
@@ -435,12 +435,12 @@ public class AuthzContextTest {
         return id;
     }
 
-    private AuthzContext authenticated(String uid, Grant... grants) {
+    private AuthzContext authenticated(String uid, Entitlement... entitlements) {
         return factory.authenticated(
                 identity(uid),
                 List.of(),
                 AuthenticationStrength.PASSWORD,
                 SimpleSecurityAttributes.empty(),
-                List.of(grants));
+                List.of(entitlements));
     }
 }

@@ -13,7 +13,7 @@ import java.util.Optional;
 
 /**
  * Immutable snapshot {@link AuthzContext}. Parent links form act-on-behalf chains;
- * temporary privileges are additional grants on a child with the same Identity.
+ * temporary privileges are additional entitlements on a child with the same Identity.
  */
 public final class DefaultAuthzContext implements AuthzContext {
 
@@ -22,7 +22,7 @@ public final class DefaultAuthzContext implements AuthzContext {
     private final List<Credential> credentialsUsedAtLogin;
     private final AuthenticationStrength authenticationStrength;
     private final SecurityAttributes securityAttributes;
-    private final List<Grant> grants;
+    private final List<Entitlement> entitlements;
     private final AuthzContext parent;
     private final Instant validTo;
     private final Clock clock;
@@ -36,7 +36,7 @@ public final class DefaultAuthzContext implements AuthzContext {
         this.securityAttributes = builder.securityAttributes == null
                 ? SimpleSecurityAttributes.empty()
                 : builder.securityAttributes;
-        this.grants = List.copyOf(builder.grants);
+        this.entitlements = List.copyOf(builder.entitlements);
         this.parent = builder.parent;
         this.validTo = builder.validTo;
         this.clock = builder.clock == null ? Clock.systemUTC() : builder.clock;
@@ -63,7 +63,7 @@ public final class DefaultAuthzContext implements AuthzContext {
                 .credentialsUsedAtLogin(credentialsUsedAtLogin)
                 .authenticationStrength(authenticationStrength)
                 .securityAttributes(securityAttributes)
-                .grants(grants)
+                .entitlements(entitlements)
                 .parent(newParent)
                 .validTo(validTo)
                 .clock(clock)
@@ -71,12 +71,12 @@ public final class DefaultAuthzContext implements AuthzContext {
     }
 
     /**
-     * Child context for temporary privileges: same identity, extra grants, optional TTL, parent = this.
+     * Child context for temporary privileges: same identity, extra entitlements, optional TTL, parent = this.
      */
-    DefaultAuthzContext withTemporaryGrants(Collection<Grant> extraGrants, Instant childValidTo) {
-        List<Grant> combined = new ArrayList<>(grants);
-        if (extraGrants != null) {
-            combined.addAll(extraGrants);
+    DefaultAuthzContext withTemporaryEntitlements(Collection<Entitlement> extraEntitlements, Instant childValidTo) {
+        List<Entitlement> combined = new ArrayList<>(entitlements);
+        if (extraEntitlements != null) {
+            combined.addAll(extraEntitlements);
         }
         return builder()
                 .identity(identity)
@@ -84,7 +84,7 @@ public final class DefaultAuthzContext implements AuthzContext {
                 .credentialsUsedAtLogin(credentialsUsedAtLogin)
                 .authenticationStrength(authenticationStrength)
                 .securityAttributes(securityAttributes)
-                .grants(combined)
+                .entitlements(combined)
                 .parent(this)
                 .validTo(childValidTo)
                 .clock(clock)
@@ -154,7 +154,7 @@ public final class DefaultAuthzContext implements AuthzContext {
         return hasPermission(permission, ParentPermissionLookup.EFFECTIVE_ONLY);
     }
 
-    /** Clock used for grant/context expiry (shared with ambient TTL helpers). */
+    /** Clock used for entitlement/context expiry (shared with ambient TTL helpers). */
     Clock getClock() {
         return clock;
     }
@@ -200,16 +200,16 @@ public final class DefaultAuthzContext implements AuthzContext {
     }
 
     @Override
-    public Collection<Grant> getGrants() {
-        return grants;
+    public Collection<Entitlement> getEntitlements() {
+        return entitlements;
     }
 
     @Override
-    public boolean hasGrant(String grantName) {
-        if (grantName == null) {
+    public boolean hasEntitlement(String entitlementName) {
+        if (entitlementName == null) {
             return false;
         }
-        String needle = grantName.trim();
+        String needle = entitlementName.trim();
         if (needle.isEmpty()) {
             return false;
         }
@@ -217,11 +217,11 @@ public final class DefaultAuthzContext implements AuthzContext {
         if (isExpired(now)) {
             return false;
         }
-        for (Grant grant : grants) {
-            if (grant != null
-                    && grant.getName() != null
-                    && needle.equals(grant.getName().trim())
-                    && PermissionMatcher.isGrantCurrentlyValid(grant, now)) {
+        for (Entitlement entitlement : entitlements) {
+            if (entitlement != null
+                    && entitlement.getName() != null
+                    && needle.equals(entitlement.getName().trim())
+                    && PermissionMatcher.isEntitlementCurrentlyValid(entitlement, now)) {
                 return true;
             }
         }
@@ -229,7 +229,7 @@ public final class DefaultAuthzContext implements AuthzContext {
     }
 
     private boolean matchesHere(String permission, Instant now) {
-        return PermissionMatcher.matchesLocal(grants, permission, now);
+        return PermissionMatcher.matchesLocal(entitlements, permission, now);
     }
 
     private boolean matchParents(String permission, Instant now) {
@@ -261,7 +261,7 @@ public final class DefaultAuthzContext implements AuthzContext {
         private Collection<Credential> credentialsUsedAtLogin = List.of();
         private AuthenticationStrength authenticationStrength = AuthenticationStrength.NONE;
         private SecurityAttributes securityAttributes;
-        private Collection<Grant> grants = List.of();
+        private Collection<Entitlement> entitlements = List.of();
         private AuthzContext parent;
         private Instant validTo;
         private Clock clock;
@@ -293,8 +293,8 @@ public final class DefaultAuthzContext implements AuthzContext {
             return this;
         }
 
-        public Builder grants(Collection<Grant> grants) {
-            this.grants = grants == null ? List.of() : grants;
+        public Builder entitlements(Collection<Entitlement> entitlements) {
+            this.entitlements = entitlements == null ? List.of() : entitlements;
             return this;
         }
 
