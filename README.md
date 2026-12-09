@@ -25,6 +25,8 @@ SNAPSHOTS are published by **AWS CodeBuild** to a Totem **CodeArtifact** Maven r
 make -C cdk deploy CDK_DEFAULT_ACCOUNT=<acct> CONNECTION_ARN=arn:aws:codeconnections:us-east-1:…
 ```
 
+PR/push builds need that `CONNECTION_ARN` (CodeConnections in us-east-1). Without it the project still supports manual `start-build`. Full enablement steps: [`cdk/README.md`](cdk/README.md).
+
 Local publish (after `source ci/codeartifact/login.sh`): `make publish-snapshot`.
 
 ## Modules (Ident / Accounts focus)
