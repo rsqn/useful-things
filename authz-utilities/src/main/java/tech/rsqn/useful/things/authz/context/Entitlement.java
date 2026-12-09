@@ -9,17 +9,17 @@ import java.util.Optional;
  * A permission, role, claim, or short-term privilege projected onto an {@link AuthzContext}.
  * Permission checks go through {@link AuthzContext#hasPermission(String)}.
  */
-public interface Grant {
+public interface Entitlement {
 
     /** e.g. {@code "accounts/1234"}, {@code "accounts/*"}, {@code "role:admin"} */
     String getName();
 
-    GrantKind getKind();
+    EntitlementKind getKind();
 
     /** Optional; often encoded in {@link #getName()}. */
     Optional<String> getResource();
 
-    Optional<Identity> getGrantedBy();
+    Optional<Identity> getIssuedBy();
 
     Optional<Instant> getValidFrom();
 

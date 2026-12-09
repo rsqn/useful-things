@@ -6,7 +6,7 @@ import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 import tech.rsqn.useful.things.authz.context.AuthzContext;
 import tech.rsqn.useful.things.authz.context.AuthenticationStrength;
-import tech.rsqn.useful.things.authz.context.SimpleGrant;
+import tech.rsqn.useful.things.authz.context.SimpleEntitlement;
 import tech.rsqn.useful.things.authz.models.Identity;
 import tech.rsqn.useful.things.authz.sessions.model.SecureSession;
 
@@ -31,7 +31,7 @@ public class AuthzBindingTest {
     @Test
     public void sessionAdapterMapsAuthenticatedSessionToAuthzContext() {
         SecureSessionAuthzAdapter adapter = new SecureSessionAuthzAdapter();
-        adapter.setGrantResolver(id -> List.of(SimpleGrant.permission("accounts/1")));
+        adapter.setEntitlementResolver(id -> List.of(SimpleEntitlement.permission("accounts/1")));
 
         SecureSession session = authenticatedSession("alice", "ssn-1", "remote-1");
         session.putAttr("issuer", "https://ident.example");
@@ -114,8 +114,8 @@ public class AuthzBindingTest {
         cookies.seed("SSN", "ssn-42");
 
         SecureSessionAuthzBinder sessionBinder = new SecureSessionAuthzBinder();
-        sessionBinder.getAdapter().setGrantResolver(
-                id -> List.of(SimpleGrant.permission("vault/9")));
+        sessionBinder.getAdapter().setEntitlementResolver(
+                id -> List.of(SimpleEntitlement.permission("vault/9")));
 
         CookieSessionAuthzRequestBinder requestBinder = new CookieSessionAuthzRequestBinder();
         requestBinder.setCookieStore(cookies);

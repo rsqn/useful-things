@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.Collection;
 
 /**
- * Permission string normalization and matching for {@code scope/resource} grants (v1).
+ * Permission string normalization and matching for {@code scope/resource} entitlements (v1).
  */
 final class PermissionMatcher {
 
@@ -32,19 +32,19 @@ final class PermissionMatcher {
     }
 
     /**
-     * True when any currently valid grant on this context satisfies {@code permission}.
+     * True when any currently valid entitlement on this context satisfies {@code permission}.
      * Held {@code scope/*} matches requested {@code scope/id}; bare scope never implies children.
      */
-    static boolean matchesLocal(Collection<Grant> grants, String permission, Instant now) {
+    static boolean matchesLocal(Collection<Entitlement> entitlements, String permission, Instant now) {
         String normalized = normalize(permission);
-        for (Grant grant : grants) {
-            if (grant == null || grant.getName() == null) {
+        for (Entitlement entitlement : entitlements) {
+            if (entitlement == null || entitlement.getName() == null) {
                 continue;
             }
-            if (!isGrantCurrentlyValid(grant, now)) {
+            if (!isEntitlementCurrentlyValid(entitlement, now)) {
                 continue;
             }
-            String held = grant.getName().trim();
+            String held = entitlement.getName().trim();
             if (held.isEmpty()) {
                 continue;
             }
@@ -60,7 +60,7 @@ final class PermissionMatcher {
 
     /**
      * Held {@code scope/*} matches requested {@code scope/<resource>} when resource is not {@code *}.
-     * Asking for {@code scope/*} itself requires an exact held wildcard grant (see interface design §2.1).
+     * Asking for {@code scope/*} itself requires an exact held wildcard entitlement (see interface design §2.1).
      */
     static boolean isInScopeWildcard(String held, String requested) {
         int slash = held.indexOf('/');
@@ -84,9 +84,9 @@ final class PermissionMatcher {
         return heldScope.equals(reqScope);
     }
 
-    static boolean isGrantCurrentlyValid(Grant grant, Instant now) {
-        Instant from = grant.getValidFrom().orElse(null);
-        Instant to = grant.getValidTo().orElse(null);
+    static boolean isEntitlementCurrentlyValid(Entitlement entitlement, Instant now) {
+        Instant from = entitlement.getValidFrom().orElse(null);
+        Instant to = entitlement.getValidTo().orElse(null);
         if (from != null && now.isBefore(from)) {
             return false;
         }
